@@ -1,0 +1,105 @@
+Reason: port (Mareshine Quest): the window mode does not cut the seagulls and the birds at its pop-out, so they fly in front of it
+--- a/libs/JSystem/src/J3D/J3DGraphBase/J3DShape.cpp
++++ b/libs/JSystem/src/J3D/J3DGraphBase/J3DShape.cpp
+@@ -224,8 +224,19 @@
+ 	J3DLoadArrayBasePtr(GX_VA_CLR0, j3dSys.getVtxCol());
+ }
+ 
++#ifdef TARGET_PC
++extern "C" void GXPC_VrNoClip(int on);
++#endif
++
+ void J3DShape::draw() const
+ {
++#ifdef TARGET_PC
++	// Mareshine (Quest): a shape the window mode does not cut (the birds; this
++	// free bit of the flags is set by src/Animal/AnimalBase.cpp and Bird.cpp)
++	const bool vrNoClip = (mFlags & 0x40000000) != 0;
++	if (vrNoClip)
++		GXPC_VrNoClip(1);
++#endif
+ 	GXCallDisplayList(mVcdVatCmd, J3DShape::kVcdVatDLSize);
+ 
+ 	J3DShapeMtx::currentPipeline = mFlags >> 2 & 3;
+@@ -244,4 +255,8 @@
+ 		if (mDraws[i])
+ 			mDraws[i]->draw();
+ 	}
++#ifdef TARGET_PC
++	if (vrNoClip)
++		GXPC_VrNoClip(0);
++#endif
+ }
+--- a/src/Animal/AnimalBase.cpp
++++ b/src/Animal/AnimalBase.cpp
+@@ -57,6 +57,25 @@
+ // TODO: 99.8%, instruction-exact; the frame is 0x28 short (the int-to-float
+ // conversion slot sits at 0x50 against retail's 0x78). Tried: getManager(),
+ // getSpine(), TMsRange<f32>(0, 1).rand() for either MsRandF (adds code).
++#ifdef TARGET_PC
++#include <JSystem/J3D/J3DGraphAnimator/J3DModel.hpp>
++#include <JSystem/J3D/J3DGraphBase/J3DShape.hpp>
++
++// Mareshine (Quest): the window mode does not cut these models at its pop-out
++// (J3DShape::draw, platform/gx/src/gx_render.cpp): a free bit of its shapes' flags
++static void vrNoClipModels(TMActorKeeper* keeper)
++{
++	for (int a = 0; a < keeper->getActorNum(); a++) {
++		MActor* actor = keeper->getMActor(a);
++		if (!actor || !actor->getModel())
++			continue;
++		J3DModelData* data = actor->getModel()->getModelData();
++		for (u16 i = 0; i < data->getShapeNum(); i++)
++			data->getShapeNodePointer(i)->onFlag(0x40000000);
++	}
++}
++#endif
++
+ void TAnimalBase::init(TLiveManager* manager)
+ {
+ 	mManager = manager;
+@@ -65,6 +84,9 @@
+ 	mMActorKeeper = new TMActorKeeper(manager);
+ 	mMActorKeeper->createMActorFromAllBmd(3);
+ 	mMActor = mMActorKeeper->getMActor(0);
++#ifdef TARGET_PC
++	vrNoClipModels(mMActorKeeper);  // the seagulls fly out of the window
++#endif
+ 
+ 	initHitActor(mActorType, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f);
+ 	mHitFlags |= HIT_FLAG_NO_COLLISION;
+--- a/src/Animal/Bird.cpp
++++ b/src/Animal/Bird.cpp
+@@ -76,6 +76,22 @@
+ 	mWireBinder = nullptr;
+ }
+ 
++#ifdef TARGET_PC
++// Mareshine (Quest): the window mode does not cut these models at its pop-out
++// (J3DShape::draw, platform/gx/src/gx_render.cpp): a free bit of its shapes' flags
++static void vrNoClipModels(TMActorKeeper* keeper)
++{
++	for (int a = 0; a < keeper->getActorNum(); a++) {
++		MActor* actor = keeper->getMActor(a);
++		if (!actor || !actor->getModel())
++			continue;
++		J3DModelData* data = actor->getModel()->getModelData();
++		for (u16 i = 0; i < data->getShapeNum(); i++)
++			data->getShapeNodePointer(i)->onFlag(0x40000000);
++	}
++}
++#endif
++
+ void TAnimalBird::init(TLiveManager* live_manager)
+ {
+ 	mManager = live_manager;
+@@ -83,6 +99,9 @@
+ 
+ 	mMActorKeeper = new TMActorKeeper(mManager, 1);
+ 	mMActor       = mMActorKeeper->createMActor("bird_man.bmd", 0);
++#ifdef TARGET_PC
++	vrNoClipModels(mMActorKeeper);  // the birds fly out of the window
++#endif
+ 
+ 	mSpine->initWith(&TNerveAnimalBirdWaitOnGround::theNerve());
+ 

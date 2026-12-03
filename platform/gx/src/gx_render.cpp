@@ -2224,16 +2224,28 @@ static VrDraw vrClassify(bool samplesCopy) {
     return VR_WORLD;
 }
 
+// The window mode: the decorative birds (seagulls, parrots) are not cut at its pop-out, so they fly in front
+// of it. The game marks their models' shapes (J3DShape, decomp-patches/zzzzzz-vr-03) around their draws.
+static bool s_vrNoClip;
+
+extern "C" void GXPC_VrNoClip(int on) {
+    if (bool(on) == s_vrNoClip) return;
+    flushBatch();  // what was batched before keeps its own clipping
+    s_vrNoClip = on != 0;
+}
+
 // u_imm: eye 0 or 1's view of the world, or zero (-1).
 static void setImmUniform(const ShaderProgram* sp, int eye) {
     if (sp->uImm < 0) return;
     static const float kZero[16] = {};
     unsigned id = 0;
     const float* m = eye < 0 ? kZero : vrDrawMatrix(eye, &id);
-    if (sp->immId == id) return;
+    const int tabOff = s_vrNoClip && vrWindow() ? 1 : 0;
+    if (sp->immId == id && sp->tabOff == tabOff) return;
     sp->immId = id;
+    sp->tabOff = tabOff;
     glUniformMatrix4fv(sp->uImm, 1, GL_FALSE, m);
-    if (sp->uTab >= 0) glUniformMatrix4fv(sp->uTab, 1, GL_FALSE, eye < 0 ? kZero : vrTableMatrix());
+    if (sp->uTab >= 0) glUniformMatrix4fv(sp->uTab, 1, GL_FALSE, eye < 0 || tabOff ? kZero : vrTableMatrix());
 }
 
 // u_immTex: a world draw sampling a copy of the picture (water, heat haze):

@@ -251,6 +251,7 @@ struct ShaderProgram {
         uProj, uViewport, uAmbMat, uDstAlpha, uLodBias, uLineWidth, uStereo, uImm, uImmTex, uTab;
     mutable float stereo[4];   // u_stereo as last set
     mutable unsigned immId;    // u_imm as last set: vrDrawMatrix's id, 0 for zero
+    mutable int tabOff;        // u_tab as last set: 1 zero for a draw the window does not cut (the birds)
     mutable int immTex;        // u_immTex as last set
     mutable UniformCache uc;
 };

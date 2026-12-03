@@ -736,6 +736,7 @@ static void setupProgramUniforms(GLuint p, ShaderProgram& sp) {
     sp.uImm = glGetUniformLocation(p, "u_imm");
     sp.uTab = glGetUniformLocation(p, "u_tab");
     sp.immId = 0;
+    sp.tabOff = -1;
     sp.uImmTex = glGetUniformLocation(p, "u_immTex");
     sp.immTex = 0;
     memset(sp.stereo, 0, sizeof(sp.stereo));
