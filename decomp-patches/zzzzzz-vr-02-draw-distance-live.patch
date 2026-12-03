@@ -1,0 +1,203 @@
+Reason: port (Mareshine Quest): draw distances the VR settings change while playing (SMS_VR_NPC_DISTANCE, SMS_VR_ACTOR_DISTANCE) and the adaptive draw distance (platform/gx/src/gx_drawdist.cpp), which shortens map objects', static objects' and actors' distances (never below 25 m) while the game runs below its frame rate in ordinary play, starting again at full on each stage. Hidden NPCs within 30 m keep moving (without their particles); farther ones freeze as before.
+--- a/src/NPC/NpcBase.cpp
++++ b/src/NPC/NpcBase.cpp
+@@ -764,28 +764,52 @@
+ 
+ #include <stdlib.h>
+ 
++#ifdef TARGET_PC
++// Mareshine (Quest): the VR settings' character distance, changed while
++// playing (SMS_VR_NPC_DISTANCE, platform/gx/src/gx_drawdist.cpp); `fallback`
++// when it is not set
++extern "C" float GXPC_NpcDrawDistance(float fallback) __attribute__((weak));
++#endif
++
+ static f32 SMS_GetNpcDrawDistSq()
+ {
+-	static f32 s_distSq = -1.0f;
+-	if (s_distSq < 0.0f) {
++	static f32 s_dist = -1.0f;
++	if (s_dist < 0.0f) {
+ 		const char* e = getenv("SMS_NPC_DRAW_DISTANCE");
+-		float dist = e ? (float)atof(e) : 2500.0f;
+-		s_distSq = dist * dist;
++		s_dist = e ? (float)atof(e) : 2500.0f;
+ 	}
+-	return s_distSq;
++	f32 dist = s_dist;
++#ifdef TARGET_PC
++	if (GXPC_NpcDrawDistance)
++		dist = GXPC_NpcDrawDistance(dist);
++#endif
++	return dist > 0.0f ? dist * dist : 0.0f;
+ }
+ 
++// Hidden NPCs closer than this (30 m) keep living, as in WakerQuest; farther
++// away they freeze.
++static const f32 SMS_NPC_LIVE_DIST_SQ = 3000.0f * 3000.0f;
++
+ void TBaseNPC::perform(u32 cue, JDrama::TGraphics* graphics)
+ {
+ 	// not while someone talks or a cutscene plays: its camera starts far from
+ 	// the actors it shows (Shadow Mario taking Peach), which then appeared late
++	bool hiddenNear = false;  // hidden by the distance, but still moving
+ 	if (gpCamera != nullptr && getHolder() == nullptr && gpMarDirector != nullptr
+ 	    && gpMarDirector->unk124 == 0 && !gpCamera->isDemoCamera()) {
+ 		f32 maxDistSq = SMS_GetNpcDrawDistSq();
+ 		if (maxDistSq > 0.0f) {
+ 			f32 dSq = MsSquaredDist(mPosition, gpCamera->unk124);
+ 			if (dSq > maxDistSq) {
+-				return;
++				if (dSq > SMS_NPC_LIVE_DIST_SQ)
++					return;
++				// near enough: it moves on, but is neither viewed nor entered
++				// for drawing, as when it is clipped out below
++				if (cue & (CUE_CALC_VIEW | CUE_ENTRY)) {
++					offLiveFlag(LIVE_FLAG_UNK20000 | LIVE_FLAG_UNK40000);
++					return;
++				}
++				hiddenNear = true;
+ 			}
+ 		}
+ 	}
+@@ -864,8 +888,10 @@
+ 				    MSD_SE_NPC_BURNING, &mPosition, 0, nullptr, 0, 4);
+ 		}
+ 
+-		if (!checkLiveFlag(LIVE_FLAG_UNK1000000 | LIVE_FLAG_HIDDEN
+-		                   | LIVE_FLAG_CLIPPED_OUT))
++		// nor its particles while it is hidden by the distance
++		if (!hiddenNear
++		    && !checkLiveFlag(LIVE_FLAG_UNK1000000 | LIVE_FLAG_HIDDEN
++		                      | LIVE_FLAG_CLIPPED_OUT))
+ 			emitParticle_();
+ 
+ 		if (calcAnmOff_())
+--- a/src/Strategic/livemanager.cpp
++++ b/src/Strategic/livemanager.cpp
+@@ -45,13 +45,27 @@
+ #include <stdlib.h>
+ #include <MarioUtil/MathUtil.hpp>
+ 
++#ifdef TARGET_PC
++// Mareshine (Quest): the VR settings' actor distance (SMS_VR_ACTOR_DISTANCE,
++// `fallback` when it is not set), shortened by the adaptive draw distance
++// (never below 25 m), both changed while playing
++// (platform/gx/src/gx_drawdist.cpp)
++extern "C" float GXPC_ActorDrawDistance(float fallback) __attribute__((weak));
++extern "C" float GXPC_AdaptiveDrawDistance(float dist) __attribute__((weak));
++#endif
++
+ static float SMS_GetActorDrawDistance() {
+ 	static float s_actorDist = -1.0f;
+ 	if (s_actorDist < 0.0f) {
+ 		const char* e = getenv("SMS_ACTOR_DRAW_DISTANCE");
+ 		s_actorDist = e ? (float)atof(e) : 3500.0f;
+ 	}
++#ifdef TARGET_PC
++	float dist = GXPC_ActorDrawDistance ? GXPC_ActorDrawDistance(s_actorDist) : s_actorDist;
++	return GXPC_AdaptiveDrawDistance ? GXPC_AdaptiveDrawDistance(dist) : dist;
++#else
+ 	return s_actorDist;
++#endif
+ }
+ 
+ void TLiveManager::clipActorsAux(JDrama::TGraphics* param_1, float param_2,
+--- a/src/MoveBG/MapObjManager.cpp
++++ b/src/MoveBG/MapObjManager.cpp
+@@ -534,6 +534,12 @@
+ 	return s_dist;
+ }
+ 
++#ifdef TARGET_PC
++// Mareshine (Quest): `dist` (cm) shortened by the adaptive draw distance,
++// never below 25 m (platform/gx/src/gx_drawdist.cpp)
++extern "C" float GXPC_AdaptiveDrawDistance(float dist) __attribute__((weak));
++#endif
++
+ void TMapObjBaseManager::clipActors(JDrama::TGraphics* param_1)
+ {
+ 	if (!(unk30 & 2)) {
+@@ -541,6 +547,10 @@
+ 		float maxClip = SMS_GetMapObjClipDist();
+ 		if (maxClip > 0.0f && clipFar > maxClip)
+ 			clipFar = maxClip;
++#ifdef TARGET_PC
++		if (GXPC_AdaptiveDrawDistance)
++			clipFar = GXPC_AdaptiveDrawDistance(clipFar);
++#endif
+ 		clipActorsAux(param_1, clipFar, unk3C);
+ 	}
+ }
+--- a/src/Map/MapStaticObject.cpp
++++ b/src/Map/MapStaticObject.cpp
+@@ -196,14 +196,28 @@
+ 
+ #include <stdlib.h>
+ 
++#ifdef TARGET_PC
++// Mareshine (Quest): `dist` (cm) shortened by the adaptive draw distance,
++// never below 25 m (platform/gx/src/gx_drawdist.cpp)
++extern "C" float GXPC_AdaptiveDrawDistance(float dist) __attribute__((weak));
++#endif
++
+ static float SMS_GetStaticObjDrawDistSq()
+ {
+ 	static float s_distSq = -1.0f;
++	static float s_dist;
+ 	if (s_distSq < 0.0f) {
+ 		const char* e = getenv("SMS_STATIC_DRAW_DISTANCE");
+ 		float d = e ? (float)atof(e) : 6500.0f;
+ 		s_distSq = d * d;
++		s_dist = d;
++	}
++#ifdef TARGET_PC
++	if (GXPC_AdaptiveDrawDistance && s_dist > 0.0f) {
++		float d = GXPC_AdaptiveDrawDistance(s_dist);
++		return d * d;
+ 	}
++#endif
+ 	return s_distSq;
+ }
+ 
+--- a/src/System/MarDirectorDirect.cpp
++++ b/src/System/MarDirectorDirect.cpp
+@@ -74,6 +74,12 @@
+ 
+ #ifdef TARGET_PC
+ extern "C" void GXPC_PrepareStage(int stage) __attribute__((weak));
++// Mareshine (Quest): what the game is doing this frame, for the adaptive draw
++// distance (platform/gx/src/gx_drawdist.cpp): 1 ordinary play, 2 a talk or a
++// cutscene, 0 anything else (the pause menu, a stage starting or ending)
++extern "C" void GXPC_SetPlayState(int state) __attribute__((weak));
++// ... and a stage starts: the adaptive draw distance starts again at full
++extern "C" void GXPC_DrawDistanceNewStage(void) __attribute__((weak));
+ #endif
+ 
+ // TODO: 99.7%, frame 0x158 vs retail 0x198 (TGraphics sits 0x40 higher, a
+@@ -95,10 +101,25 @@
+ #ifdef TARGET_PC
+ 		if (GXPC_PrepareStage)
+ 			GXPC_PrepareStage(gpApplication.mCurrArea.getStage());
++		if (GXPC_DrawDistanceNewStage)
++			GXPC_DrawDistanceNewStage();
+ #endif
+ 		unk260 = true;
+ 	}
+ 
++#ifdef TARGET_PC
++	// once the stage's objects are set up (gpCamera is this stage's); the
++	// same test as the NPC distance cull's (NpcBase.cpp) and Map.cpp's
++	if (GXPC_SetPlayState) {
++		int playState = 0;
++		if (gpCamera != nullptr && (unk124 != 0 || gpCamera->isDemoCamera()))
++			playState = 2;
++		else if (gpCamera != nullptr && mState == STATE_UNK4)
++			playState = 1;
++		GXPC_SetPlayState(playState);
++	}
++#endif
++
+ 	u32 desiredAppState = TApplication::APP_STATE_DEFAULT;
+ 
+ 	JDrama::TGraphics local_140;

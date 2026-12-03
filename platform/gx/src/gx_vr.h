@@ -1,0 +1,70 @@
+// Immersive VR (Meta Quest): the diorama, after GalaxyQuest's (bigmak94,
+// public domain).  The game's world is shown in third person as a scaled-down
+// model in front of the player: Mario stands a fixed distance ahead and a
+// little below the eyes, the world follows him smoothly and turns with the
+// game camera, and the player looks around with their own head.
+//
+// The game draws as always, from its own camera; gx_render takes the world's
+// 3D draws (perspective, over the whole picture, not the HUD) and draws them
+// for each eye with clip = eyeProj * eyeView * stageFromWorld * worldFromView,
+// worldFromView being the inverse of the game camera's view matrix (the one
+// baked into the draws' matrices).  Stage space is the headset's LOCAL space
+// (metres).  The HUD and the menus go to a panel of their own (gx_xr).
+#ifndef SMS_GX_VR_H
+#define SMS_GX_VR_H
+
+namespace gx {
+
+struct VrParams {
+    float scale = 1.0f / 500.0f;  // metres per game unit
+    float distance = 1.5f;        // Mario in front of the eyes, metres
+    float height = 0.8f;          // Mario below the eyes, metres
+    // the tabletop: the world cut to a rectangle of 2 * halfX by 2 * halfZ
+    // metres around Mario, its ground at the anchor (a table), `below` metres
+    // under it shown, the edges fading out over `fade` metres
+    bool table = false;
+    float halfX = 0.5f, halfZ = 0.5f, below = 0.25f, fade = 0.08f;
+    // or cut to a bubble: a sphere of radius halfX (= halfZ), its centre
+    // `drop` metres under the anchor (Mario), the edge fading over `fade`
+    bool sphere = false;
+    float drop = 0.0f;
+    // or the window (stage space is the window's: its middle at the origin, +z toward the player): what is in
+    // front of its plane is drawn only within the pop-out's half cylinder standing on it (winHalfW across,
+    // popout toward the player, winHalfH up and down); what is behind it is cut by its frame (gx_xr's mask)
+    bool window = false;
+    float winHalfW = 0.6f, winHalfH = 0.34f, popout = 0.3f;
+};
+
+// The frame loop (gx_xr), at each present: whether the diorama is wanted,
+// the eyes for the next game frame (GL column-major; eyeView is
+// eye-from-stage), and the settings.  Returns whether that frame is drawn
+// as the diorama (wanted, and the game has Mario and its own camera now).
+bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2][16], const VrParams& params);
+// This game frame is drawn as the diorama (gx_render).
+bool vrImmersive();
+// Once a frame, at the display copy: the world follows Mario (dt seconds).
+void vrFrame(double dt);
+// A world draw's clip-from-game-view matrix for eye `eye` (0 left, 1 right;
+// GL clip space, y up: the vertex shader puts it in the game's viewport),
+// and an id that changes with it.
+const float* vrDrawMatrix(int eye, unsigned* id);
+// The tabletop (this frame): the world draws' table coordinates from the game
+// view (u_tab: x and z within +-1 on the table, y -1 at the cut below it,
+// w 1; the bubble: within 1 of its centre, w 2), changing with
+// vrDrawMatrix's id; zero when not the tabletop.
+bool vrTable();
+// The window (this frame): the world draws get its coordinates (u_tab, w 3: x, y within +-1 on the window, z 1
+// at the pop-out's front), and the display copy its mask (in front of the window's plane or not)
+bool vrWindow();
+const float* vrTableMatrix();
+// Eye `eye`'s table coordinates from its picture's GL normalized device
+// coordinates (y up from the picture's bottom: the game's picture is upside
+// down in the EFB), and the edges' fade in table units (x, z), for the mask
+// at the display copy; *sphere: the bubble (its fade is fade[0]).
+void vrTableMask(int eye, float tableFromNdc[16], float fade[2], bool* sphere);
+// The mask's shape: 0 the table, 1 the bubble, 2 the window
+int vrMaskShape();
+
+}  // namespace gx
+
+#endif

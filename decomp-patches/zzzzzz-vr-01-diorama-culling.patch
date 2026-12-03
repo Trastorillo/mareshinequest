@@ -1,0 +1,23 @@
+Reason: port (Mareshine Quest): immersive VR culls the world against the headset's view
+--- a/src/MarioUtil/DrawUtil.cpp	2026-10-21 18:51:22.026629428 +0000
++++ b/src/MarioUtil/DrawUtil.cpp	2026-10-21 18:52:31.316993524 +0000
+@@ -746,8 +746,19 @@
+ 	}
+ }
+ 
++#ifdef TARGET_PC
++// Mareshine (Quest): in immersive VR the world is seen from the headset, not
++// from the game camera (platform/gx/src/gx_vr.cpp); -1 when not immersive
++extern "C" int GXPC_VrCullSphere(const float* p, float radius, float farClip);
++#endif
++
+ BOOL ViewFrustumClipCheck(JDrama::TGraphics* gfx, Vec* position, f32 radius)
+ {
++#ifdef TARGET_PC
++	int vrCull = GXPC_VrCullSphere(&position->x, radius, sKeepViewClipFar);
++	if (vrCull >= 0)
++		return vrCull;
++#endif
+ 	Vec local_18;
+ 	MTXMultVec(gfx->mViewMtx, position, &local_18);
+ 

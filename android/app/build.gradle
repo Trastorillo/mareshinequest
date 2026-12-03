@@ -1,0 +1,104 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.them3dium.mareshine'
+    compileSdk 35
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        // its own package next to Mareshine (Android/data/<package>/files is its own too)
+        applicationId 'io.github.them3dium.mareshine.quest'
+        minSdk 26
+        targetSdk 35
+        versionCode 19
+        versionName '1.4.11-quest'
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static',
+                          '-DANDROID_PLATFORM=android-26',
+                          '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
+                          '-DSMS_GLES=ON'
+                // Keep asserts/logs relative to the repository; anonymize external paths.
+                def home = System.getProperty('user.home')
+                def sourceRoot = rootProject.projectDir.parentFile.absolutePath
+                cFlags "-ffile-prefix-map=${home}=~", "-ffile-prefix-map=${sourceRoot}=."
+                cppFlags "-ffile-prefix-map=${home}=~", "-ffile-prefix-map=${sourceRoot}=."
+                targets 'sms', 'SDL2'
+            }
+        }
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    // Release signing: MARESHINE_KEYSTORE names a properties file (storeFile,
+    // storePassword, keyAlias, keyPassword) kept outside the repository;
+    // without it, release builds use the debug key.
+    def keystoreProps = System.getenv('MARESHINE_KEYSTORE')
+    signingConfigs {
+        if (keystoreProps && file(keystoreProps).exists()) {
+            release {
+                def p = new Properties()
+                file(keystoreProps).withInputStream { p.load(it) }
+                storeFile file(p['storeFile'])
+                storePassword p['storePassword']
+                keyAlias p['keyAlias']
+                keyPassword p['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.findByName('release') ?: signingConfigs.debug
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            // + the app's translations (lang/) and the HD cutscene catalog
+            assets.srcDirs = ['../../assets', 'src/main/assets', "$buildDir/generated/cutscene-assets"]
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+
+    // the OpenXR loader's headers and library for CMake (find_package(OpenXR))
+    buildFeatures {
+        prefab true
+    }
+}
+
+// tools/media/cutscene-release.json (the PC port's HD cutscene catalog) as an
+// asset, so the app's installer and the PC port's read the same file
+tasks.register('copyCutsceneCatalog', Copy) {
+    from '../../tools/media/cutscene-release.json'
+    into "$buildDir/generated/cutscene-assets"
+}
+preBuild.dependsOn 'copyCutsceneCatalog'
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+    // unpacking the 4K texture pack (GMS.7z, LZMA2): TexturePackActivity
+    implementation 'org.apache.commons:commons-compress:1.26.2'
+    implementation 'org.tukaani:xz:1.9'
+    // Meta Quest: the Khronos OpenXR loader (Apache 2.0), packaged into the APK
+    implementation 'org.khronos.openxr:openxr_loader_for_android:1.1.63'
+}

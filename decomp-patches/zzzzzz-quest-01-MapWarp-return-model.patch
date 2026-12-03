@@ -1,0 +1,20 @@
+Reason: port (Mareshine Quest): a map warp's return entry wakes the model the warp started from, so leaving an interior (Delfino's boathouse) warps back instead of dropping Mario into the sea
+--- a/src/Map/MapWarp.cpp
++++ b/src/Map/MapWarp.cpp
+@@ -240,8 +240,16 @@
+ 		unk4[2 * i + 1].unk8.y = -unk4[2 * i].getUnk8().y;
+ 		unk4[2 * i + 1].unk8.z = -unk4[2 * i].unk8.z;
+ 
++#ifdef TARGET_PC
++		// the way back wakes the model the warp started from: with both
++		// entries naming the same model, watchToWarp never took the return
++		// warp (leaving Delfino's boathouse dropped Mario into the sea)
++		unk4[2 * i + 1].unk0 = local_1d0[i];
++		unk4[2 * i + 1].unk4 = local_180[i];
++#else
+ 		unk4[2 * i + 1].unk0 = local_180[i];
+ 		unk4[2 * i + 1].unk4 = local_1d0[i];
++#endif
+ 	}
+ 
+ 	if (SMSGetMarDirector()->mMap == 4) {
