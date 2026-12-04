@@ -81,6 +81,7 @@ struct GridLocs {  // a grid program's uniforms (-1: the program has none such)
     GLint clip = -1, tan = -1, depthRect = -1, eye = -1, halfTexel = -1;
     GLint refine = -1, rayA = -1, rayM = -1;
     GLint window = -1, winPlane = -1, winO = -1, winM = -1, winHalf = -1;
+    GLint src = -1, moveW = -1, mario = -1, marioMove = -1;
 };
 
 struct State {
@@ -142,6 +143,24 @@ struct State {
     uint64_t gpuNs = 0, cpuNs = 0;
     uint32_t gpuSamples = 0, drawn = 0, fallbacks = 0, captures = 0;
     uint64_t logAt = 0;
+    // the motion between game frames (motion, configure): each captured frame's data (commitMotion), the last
+    // one's, and when each was first shown (render)
+    int motion = 1;
+    struct MotionCap {
+        bool ok = false;
+        float stage[16];   // its draws' stage-from-world (GL column-major)
+        float mario[3];    // Mario in stage space
+        XrPosef place{};   // the stage in the space
+        XrTime shownAt = 0;
+    } cap, prev;
+    bool moveValid = false;     // a motion from prev to cap
+    float moveYaw = 0.0f;       // over one game frame, in stage space: the turn about the vertical,
+    float moveT[3] = {0, 0, 0}; // then the translation
+    float marioMove[3] = {0, 0, 0};  // Mario's motion over the frame (stage space)
+    float marioStage[3] = {0, 0, 0}; // his middle (stage space)
+    float marioRadius = 0.0f;        // around him what moves with him (metres)
+    double period = 0.0;             // seconds between the two frames' first showings
+    uint32_t motionFrames = 0, motionCuts = 0;  // for the log
 };
 State g;
 
@@ -264,6 +283,27 @@ vec2 gridG(ivec2 v, float ringOver, bool ring) {
 }
 )"
 
+// The motion between game frames (motion): the point in the drawn eye's space taken to the space (u_src), moved
+// on as the world moved over the last game frame (u_moveW: the fraction of it since the frame was first shown), or,
+// near Mario (within u_mario.w of his middle, fading over its outer 40%), as he moved (u_marioMove); then to the
+// eye's clip space now (u_clip). Without motion u_moveW is the identity and u_mario.w 0.
+#define WQR_MOTION_GLSL                                                                                                R"(
+uniform mat4 u_src;
+uniform mat4 u_moveW;
+uniform vec4 u_mario;
+uniform vec3 u_marioMove;
+vec4 moved(vec4 p) {
+    vec4 l = u_src * p;
+    vec4 w = u_moveW * l;
+    if (u_mario.w > 0.0 && l.w > 0.0) {
+        float d = length(l.xyz / l.w - u_mario.xyz);
+        float k = 1.0 - smoothstep(0.6 * u_mario.w, u_mario.w, d);
+        w = mix(w, vec4(l.xyz + u_marioMove * l.w, l.w), k);
+    }
+    return u_clip * w;
+}
+)"
+
 // The grid: each vertex (gl_VertexID: column i, row j; v 0 at the picture's bottom) reads its eye's depth texel,
 // makes the point in the drawn eye's space as (tanX, tanY, -1, 1 / distance) and takes it through u_clip. The
 // colour is sampled where the vertex was in the picture (both eyes side by side in u_color; clamped half a texel
@@ -271,7 +311,7 @@ vec2 gridG(ivec2 v, float ringOver, bool ring) {
 const char* kVs = R"(#version 300 es
 precision highp float;
 precision highp int;
-uniform mat4 u_clip;        // the eye's clip space now from the drawn eye's space (column-major)
+uniform mat4 u_clip;        // the eye's clip space now from the space (LOCAL; column-major): see moved()
 uniform vec4 u_tan;         // the drawn frustum's tangents: left, right, down, up
 uniform vec4 u_depthRect;   // the eye's first depth column, its width and height (texels), 1 / kDepthRef
 uniform float u_eye;        // 0 left, 1 right
@@ -288,7 +328,7 @@ const int kGridY = 90;
 // the grid reaches kOver past the picture on every side (its first and last rows and columns), the edge's depth and
 // colour stretched out there, so a moved eye sees no empty strip at the picture's border
 const float kOver = 0.02;
-)" WQR_GRID_GLSL R"(
+)" WQR_GRID_GLSL WQR_MOTION_GLSL R"(
 out vec2 v_uv;
 out vec2 v_g;  // the vertex's place in its eye's picture (0..1, v 0 at the bottom): the refinement's first guess
 // the cell this vertex closes (its lower left: the grid's indices make it the provoking vertex of both its
@@ -334,7 +374,7 @@ void main() {
             }
         if (hi - lo > 0.07 && hi - lo > 0.05 * hi) v_refineCell = 1;
     }
-    gl_Position = u_clip * vec4(dir, inv);
+    gl_Position = moved(vec4(dir, inv));
     v_g = gc;
 }
 )";
@@ -599,7 +639,7 @@ uniform int u_window;
 uniform vec4 u_winPlane;
 uniform int u_pass;         // 0 the near layer, 1 the far layer
 const float kOverEdge = 0.05;  // the vertices where kVs has them, but the outer ring, pushed out to here
-)" WQR_GRID_GLSL R"(
+)" WQR_GRID_GLSL WQR_MOTION_GLSL R"(
 out vec2 v_uv;      // as kVs's: the grid's own colour uv
 out vec2 v_g;       // as kVs's
 out float v_invN;   // the near layer's 1 / distance
@@ -668,7 +708,7 @@ void main() {
     }
     v_bg = touch ? 1.0 : 0.0;
     v_bgG = v_gF * v_bg;
-    gl_Position = u_clip * vec4(dir, u_pass == 0 ? v_invN : v_invF);
+    gl_Position = moved(vec4(dir, u_pass == 0 ? v_invN : v_invF));
 }
 )";
 const char* kEdgeFs = R"(#version 300 es
@@ -810,6 +850,10 @@ GridLocs gridLocs(GLuint prog) {
     l.winHalf = glGetUniformLocation(prog, "u_winHalf");
     l.rayA = glGetUniformLocation(prog, "u_rayA");
     l.rayM = glGetUniformLocation(prog, "u_rayM");
+    l.src = glGetUniformLocation(prog, "u_src");
+    l.moveW = glGetUniformLocation(prog, "u_moveW");
+    l.mario = glGetUniformLocation(prog, "u_mario");
+    l.marioMove = glGetUniformLocation(prog, "u_marioMove");
     return l;
 }
 
@@ -1101,6 +1145,10 @@ void maybeLog() {
              g.mode, g.refine, edges, gridText, g.drawn, secs, g.fallbacks, g.captures,
              g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
     }
+    if (g.motion)
+        rlog("motion: %u headset frames moved on between game frames, %u game frames not (a cut, a jump of the "
+             "rig, no Mario)", g.motionFrames, g.motionCuts);
+    g.motionFrames = g.motionCuts = 0;
     g.gpuNs = g.cpuNs = g.cellGpuNs = 0;
     g.gpuSamples = g.drawn = g.fallbacks = g.captures = g.cellGpuSamples = g.cellRuns = 0;
 }
@@ -1115,8 +1163,14 @@ void init() {
 
 int mode() { return g.mode; }
 
-void configure(XrSession session, int m, int refine, int edges, int grid) {
+void configure(XrSession session, int m, int refine, int edges, int grid, int motion) {
     (void)session;
+    motion = std::clamp(motion, 0, 1);
+    if (motion != g.motion) {
+        g.motion = motion;
+        g.moveValid = false;
+        if (m > 0) rlog("motion between the game's frames %s", motion ? "on" : "off");
+    }
     grid = std::clamp(grid, 0, 1);
     if (grid != g.gridMode) {
         g.gridMode = grid;  // (the index buffer follows at the next pass: ensureGrid)
@@ -1183,6 +1237,75 @@ void commit(unsigned colorTex, uint32_t eyeW, uint32_t eyeH, unsigned depthTex, 
     g.cellsDirty = true;  // the edges' cells are this capture's depth and eyes
 }
 
+void commitMotion(bool ok, const float stageFromWorld[16], const float marioStage[3], const XrPosef& place) {
+    g.prev = g.cap;
+    g.cap = State::MotionCap{};
+    g.moveValid = false;
+    g.marioRadius = 0.0f;
+    if (!ok || !g.motion) return;
+    g.cap.ok = true;
+    memcpy(g.cap.stage, stageFromWorld, sizeof g.cap.stage);
+    memcpy(g.cap.mario, marioStage, sizeof g.cap.mario);
+    g.cap.place = place;
+    if (!g.prev.ok) return;
+    // the same place in the room (the grips moved the world: no motion of its own to go on with)
+    const XrPosef& a = g.prev.place;
+    const XrPosef& b = g.cap.place;
+    const float dp = std::fabs(a.position.x - b.position.x) + std::fabs(a.position.y - b.position.y) +
+                     std::fabs(a.position.z - b.position.z);
+    const float dq = std::fabs(a.orientation.x * b.orientation.x + a.orientation.y * b.orientation.y +
+                               a.orientation.z * b.orientation.z + a.orientation.w * b.orientation.w);
+    if (dp > 1e-4f || dq < 0.99999f) {
+        g.motionCuts++;
+        return;
+    }
+    // over the last game frame, in stage space: D = S(cap) * S(prev)^-1, S = [k R | t] (R a turn about the
+    // vertical): S^-1 = [R^T / k | -R^T t / k], and D = [R(cap) R(prev)^T | t(cap) - R(cap) R(prev)^T t(prev)]
+    float L1[3][3], L0[3][3], t1[3], t0[3];
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            L1[i][j] = g.cap.stage[j * 4 + i];
+            L0[i][j] = g.prev.stage[j * 4 + i];
+        }
+        t1[i] = g.cap.stage[12 + i];
+        t0[i] = g.prev.stage[12 + i];
+    }
+    const float k1sq = L1[0][0] * L1[0][0] + L1[1][0] * L1[1][0] + L1[2][0] * L1[2][0];
+    const float k0sq = L0[0][0] * L0[0][0] + L0[1][0] * L0[1][0] + L0[2][0] * L0[2][0];
+    if (k1sq <= 0.0f || std::fabs(k1sq - k0sq) > 1e-3f * k1sq) {  // the scale changed (a setting)
+        g.motionCuts++;
+        return;
+    }
+    float D[3][3], Dt[3];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            float v = 0.0f;
+            for (int m = 0; m < 3; m++) v += L1[i][m] * L0[j][m];  // L1 L0^T / k^2 = R1 R0^T
+            D[i][j] = v / k1sq;
+        }
+    for (int i = 0; i < 3; i++) Dt[i] = t1[i] - (D[i][0] * t0[0] + D[i][1] * t0[1] + D[i][2] * t0[2]);
+    const float yaw = std::atan2(D[0][2], D[0][0]);
+    const float move = std::sqrt(Dt[0] * Dt[0] + Dt[1] * Dt[1] + Dt[2] * Dt[2]);
+    if (std::fabs(yaw) > 0.3f || move > 0.5f) {  // the rig jumped (a cut, a warp)
+        g.motionCuts++;
+        return;
+    }
+    g.moveYaw = yaw;
+    memcpy(g.moveT, Dt, sizeof Dt);
+    g.moveValid = true;
+    // Mario: his middle (75 game units over his feet) and his motion; what is within 120 units moves with him
+    const float k = std::sqrt(k1sq);
+    float mm[3];
+    for (int i = 0; i < 3; i++) mm[i] = g.cap.mario[i] - g.prev.mario[i];
+    if (std::sqrt(mm[0] * mm[0] + mm[1] * mm[1] + mm[2] * mm[2]) < 0.5f) {
+        memcpy(g.marioMove, mm, sizeof mm);
+        g.marioStage[0] = g.cap.mario[0];
+        g.marioStage[1] = g.cap.mario[1] + 75.0f * k;
+        g.marioStage[2] = g.cap.mario[2];
+        g.marioRadius = 120.0f * k;
+    }
+}
+
 void forget() {
     g.valid = false;
     g.colorTex = g.depthTex = 0;
@@ -1245,10 +1368,49 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     }
     const uint32_t dEyeW = g.depthW / 2;
     // each eye's uniforms, worked out first (the edges' cells need both eyes' before the grid is drawn)
+    // the motion between game frames: the fraction of the last game frame's since this one was first shown
+    if (g.cap.ok && g.cap.shownAt == 0) g.cap.shownAt = time;
+    bool motion = g.motion && g.moveValid && g.refine == 0 && !g.capWindow;
+    float moveW[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float marioU[4] = {0, 0, 0, 0}, marioMoveU[3] = {0, 0, 0};
+    if (motion) {
+        g.period = g.prev.shownAt ? double(g.cap.shownAt - g.prev.shownAt) / 1e9 : 0.0;
+        motion = g.period > 0.012 && g.period < 0.1;
+    }
+    if (motion) {
+        g.motionFrames++;
+        const float f = std::clamp(float(double(time - g.cap.shownAt) / 1e9 / g.period), 0.0f, 1.0f);
+        // that fraction of the frame's motion, in stage space (the turn about the vertical, then the translation),
+        // taken to the space: P * Df * P^-1
+        M4 Df{};
+        const float c = std::cos(f * g.moveYaw), sn = std::sin(f * g.moveYaw);
+        Df.m[0][0] = c;
+        Df.m[0][2] = sn;
+        Df.m[1][1] = 1.0f;
+        Df.m[2][0] = -sn;
+        Df.m[2][2] = c;
+        for (int i = 0; i < 3; i++) Df.m[i][3] = f * g.moveT[i];
+        Df.m[3][3] = 1.0f;
+        const M4 P = fromPose(g.cap.place);
+        const M4 mw = mul(mul(P, Df), viewOf(g.cap.place));
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) moveW[j * 4 + i] = mw.m[i][j];
+        if (g.marioRadius > 0.0f) {
+            for (int i = 0; i < 3; i++) {
+                marioU[i] = P.m[i][3];
+                marioMoveU[i] = 0.0f;
+                for (int j = 0; j < 3; j++) {
+                    marioU[i] += P.m[i][j] * g.marioStage[j];
+                    marioMoveU[i] += P.m[i][j] * f * g.marioMove[j];
+                }
+            }
+            marioU[3] = g.marioRadius;
+        }
+    }
     struct EyeUniforms {
         XrPosef outPose;
         XrFovf outFov;
-        float clip[16];
+        float clip[16], src[16];
         float rayM[9], rayA[3];
         float winPlane[4], winM[9], winO[3], winHalf[2];
     } eu[2];
@@ -1271,12 +1433,16 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         }
         u.outPose = outPose;
         u.outFov = outFov;
-        const M4 clip = mul(mul(projection(std::tan(outFov.angleLeft), std::tan(outFov.angleRight),
-                                           std::tan(outFov.angleDown), std::tan(outFov.angleUp)),
-                                viewOf(outPose)),
-                            fromPose(drawn[eye]));
+        // the eye's clip space now from the space, and the space from the drawn eye's (moved() between them)
+        const M4 clip = mul(projection(std::tan(outFov.angleLeft), std::tan(outFov.angleRight),
+                                       std::tan(outFov.angleDown), std::tan(outFov.angleUp)),
+                            viewOf(outPose));
+        const M4 src = fromPose(drawn[eye]);
         for (int i = 0; i < 4; i++)
-            for (int j = 0; j < 4; j++) u.clip[j * 4 + i] = clip.m[i][j];
+            for (int j = 0; j < 4; j++) {
+                u.clip[j * 4 + i] = clip.m[i][j];
+                u.src[j * 4 + i] = src.m[i][j];
+            }
         // the refinement's line of sight: the eye now in the drawn eye's space (srcFromOut = view(drawn) *
         // pose(out)): its origin A, and the pixel's direction B = R * K * (fragX, fragY, 1), K taking the pixel
         // to the output frustum's tangents (x, y, -1) in this eye's viewport
@@ -1401,6 +1567,10 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     for (int eye = 0; eye < 2; eye++) {
         const EyeUniforms& u = eu[eye];
         glUniformMatrix4fv(L.clip, 1, GL_FALSE, u.clip);
+        glUniformMatrix4fv(L.src, 1, GL_FALSE, u.src);
+        glUniformMatrix4fv(L.moveW, 1, GL_FALSE, moveW);
+        glUniform4fv(L.mario, 1, marioU);
+        glUniform3fv(L.marioMove, 1, marioMoveU);
         glUniform4f(L.tan, tans[eye][0], tans[eye][1], tans[eye][2], tans[eye][3]);
         glUniform4f(L.depthRect, float(eye * dEyeW), float(dEyeW), float(g.depthH), 1.0f / kDepthRef);
         glUniform1f(L.eye, float(eye));

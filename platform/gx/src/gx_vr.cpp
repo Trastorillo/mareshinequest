@@ -99,6 +99,10 @@ struct State {
     bool cullOn = false;
     float head[12];
     float tanX = 1.0f, tanY = 1.0f;
+    // the frame just drawn (vrDrawnMotion): its draws' stage-from-world, Mario in stage space
+    bool drawnOk = false;
+    M4 drawnStage = identity();
+    float drawnMario[3] = {0, 0, 0};
 };
 State s;
 
@@ -153,7 +157,20 @@ bool vrTable() { return s.on && s.params.table; }
 bool vrWindow() { return s.on && s.params.window && !s.params.table; }
 int vrMaskShape() { return s.params.table ? (s.params.sphere ? 1 : 0) : 2; }
 
+bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]) {
+    if (!s.drawnOk) return false;
+    memcpy(stageFromWorld, s.drawnStage.m, sizeof s.drawnStage.m);
+    memcpy(marioStage, s.drawnMario, sizeof s.drawnMario);
+    return true;
+}
+
 void vrFrame(double dt) {
+    // the frame being finished was drawn with the stage-from-world of now (vrConfigure's, before the rig moves on)
+    s.drawnOk = s.on && s.sceneOk && s.view && s.mario && s.rigValid;
+    if (s.drawnOk) {
+        s.drawnStage = s.stageFromWorld;
+        xform(s.stageFromWorld, s.mario, s.drawnMario);
+    }
     if (!s.sceneOk || !s.view || !s.mario) {
         s.rigValid = false;
         return;

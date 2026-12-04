@@ -46,6 +46,10 @@ bool vrImmersive();
 bool moviePlaying();
 // Once a frame, at the display copy: the world follows Mario (dt seconds).
 void vrFrame(double dt);
+// The frame just drawn (read after its display copy, at the present): the stage-from-world matrix its draws had
+// (GL column-major) and Mario's place in stage space at its display copy, for the reprojection's motion between
+// game frames (gx_reproj). False: not the diorama, or no Mario.
+bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]);
 // A world draw's clip-from-game-view matrix for eye `eye` (0 left, 1 right;
 // GL clip space, y up: the vertex shader puts it in the game's viewport),
 // and an id that changes with it.

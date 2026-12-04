@@ -41,7 +41,10 @@ void init();
 // edges (SMS_VR_REPROJECTION_EDGES, 1 by default, only while refine is 0): the depth edges drawn as two layers (the
 // near moved rigidly over the background); 0 the grid alone; 2 as 1, tinted (a diagnosis).
 // grid (SMS_VR_REPROJECTION_GRID, 1 by default): the fine grid on the depth's texels; 0 a fixed 160 x 90.
-void configure(XrSession session, int mode, int refine, int edges, int grid);
+// motion (SMS_VR_REPROJECTION_MOTION, 1 by default): the world moved on between the game's frames as the diorama's
+// rig moved it over the last one (it follows Mario and turns with the game camera at 30 fps), and what is around
+// Mario as he moved; 0 off (each game frame's world held still until the next).
+void configure(XrSession session, int mode, int refine, int edges, int grid, int motion);
 int mode();
 
 // A new frame taken by the XR thread: its eyes' colour (both eyes side by side, eyeW x eyeH each, premultiplied,
@@ -51,6 +54,10 @@ int mode();
 void commit(unsigned colorTex, uint32_t eyeW, uint32_t eyeH, unsigned depthTex, uint32_t depthW, uint32_t depthH,
             const XrPosef drawn[2], const XrFovf drawnFov[2], uint32_t tag, const XrPosef* window = nullptr,
             float windowHalfW = 0.0f, float windowHalfH = 0.0f);
+// Right after commit: that frame's motion data. ok false: none (not the diorama, the window, no Mario). Otherwise
+// its draws' stage-from-world (GL column-major), Mario in stage space at its display copy, and the stage's place in
+// the space the poses are in (LOCAL).
+void commitMotion(bool ok, const float stageFromWorld[16], const float marioStage[3], const XrPosef& place);
 // The slot's textures are going away: nothing reprojected until the next commit.
 void forget();
 

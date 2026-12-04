@@ -97,6 +97,9 @@ struct VrSettings {
     float bubbleSize = 1.0f;                      // its diameter, m
     // the diorama reprojected at every headset frame (gx_reproj.h): 0 off, 1 the eyes' position, 2 all of the pose
     int reproj = 1, reprojRefine = 0, reprojEdges = 1, reprojGrid = 1;
+    // the world moved on between the game's frames as the diorama's rig moved it, and what is around Mario as he
+    // moved (gx_reproj.h): 1 on, 0 off
+    int reprojMotion = 1;
     // the window: the world at its own scale through a framed window in the room (SMS_VR_WINDOW)
     bool window = false;
     float windowWidth = 1.2f;                      // m, 16:9
@@ -155,6 +158,7 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_REPROJECTION_REFINE")) vr.reprojRefine = std::max(0, std::min(3, atoi(v)));
     else if (!strcmp(key, "SMS_VR_REPROJECTION_EDGES")) vr.reprojEdges = std::max(0, std::min(2, atoi(v)));
     else if (!strcmp(key, "SMS_VR_REPROJECTION_GRID")) vr.reprojGrid = std::max(0, std::min(1, atoi(v)));
+    else if (!strcmp(key, "SMS_VR_REPROJECTION_MOTION")) vr.reprojMotion = on ? 1 : 0;
     else if (!strcmp(key, "SMS_VR_WINDOW")) vr.window = on;
     else if (!strcmp(key, "SMS_VR_WINDOW_WIDTH")) vr.windowWidth = clampf(f, 0.3f, 4.0f);
     else if (!strcmp(key, "SMS_VR_WINDOW_X")) vr.windowX = clampf(f, -10.0f, 10.0f);
@@ -202,7 +206,7 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_TABLE_DISTANCE", "SMS_VR_TABLE_HEIGHT", "SMS_VR_TABLE_SHAPE",
                                     "SMS_VR_BUBBLE_SIZE", "SMS_VR_CPU_BOOST", "SMS_VR_SUPER_RES", "SMS_VR_EYE_SCALE", "SMS_VR_REPROJECTION",
                                     "SMS_VR_REPROJECTION_REFINE", "SMS_VR_REPROJECTION_EDGES",
-                                    "SMS_VR_REPROJECTION_GRID", "SMS_VR_WINDOW", "SMS_VR_WINDOW_WIDTH",
+                                    "SMS_VR_REPROJECTION_GRID", "SMS_VR_REPROJECTION_MOTION", "SMS_VR_WINDOW", "SMS_VR_WINDOW_WIDTH",
                                     "SMS_VR_WINDOW_X", "SMS_VR_WINDOW_Y", "SMS_VR_WINDOW_DISTANCE",
                                     "SMS_VR_WINDOW_YAW", "SMS_VR_WINDOW_PITCH", "SMS_VR_WINDOW_SCALE",
                                     "SMS_VR_WINDOW_DEPTH", "SMS_VR_WINDOW_POPOUT", "SMS_VR_WINDOW_LIFT", "SMS_VR_TABLE_X", "SMS_VR_TABLE_YAW",
@@ -1731,6 +1735,12 @@ struct Slot {
     float windowHalf[2] = {0.5f, 0.3f};
     int eyes = 1;
     XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};  // the eyes it was drawn for (the diorama)
+    // the diorama's rig as the frame was drawn (gx_vr's vrDrawnMotion) and the stage's place, for the reprojection's
+    // motion between game frames
+    bool motionOk = false;
+    float stageFromWorld[16];
+    float marioStage[3];
+    XrPosef place{{0, 0, 0, 1}, {0, 0, 0}};
     VrSettings vr;
 };
 
@@ -1910,6 +1920,7 @@ void takeNewest() {
         const XrFovf fovs[2] = {s.views[0].fov, s.views[1].fov};
         reproj::commit(s.color, s_eyeW, s_eyeH, s.depth, 2 * kDepthEyeW, kDepthEyeH, poses, fovs, s.tag,
                        s.window ? &s.windowPose : nullptr, s.windowHalf[0], s.windowHalf[1]);
+        reproj::commitMotion(s.motionOk, s.stageFromWorld, s.marioStage, s.place);
     } else {
         reproj::forget();
     }
@@ -2206,7 +2217,8 @@ void threadFrame() {
     }
     if (x.tvr.refresh != x.appliedRefresh) setRefreshRate();
     setCpuBoost();
-    reproj::configure(x.session, x.tvr.reproj, x.tvr.reprojRefine, x.tvr.reprojEdges, x.tvr.reprojGrid);
+    reproj::configure(x.session, x.tvr.reproj, x.tvr.reprojRefine, x.tvr.reprojEdges, x.tvr.reprojGrid,
+                      x.tvr.reprojMotion);
     XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
     x.frame = {XR_TYPE_FRAME_STATE};
     if (!ok(xrWaitFrame(x.session, &wi, &x.frame), "xrWaitFrame")) {
@@ -2715,6 +2727,9 @@ void xrEndFrame() {
     s.eyes = eyes;
     s.views[0] = s_xr.frameViews[0];
     s.views[1] = s_xr.frameViews[1];
+    // (vrFrame took them at this frame's display copy; the place is the one its eyes were given in)
+    s.motionOk = s.hasDepth && !win && vrDrawnMotion(s.stageFromWorld, s.marioStage);
+    s.place = s_xr.frameWindowPose;
     s.vr = s_xr.vr;
     s.ready = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     glFlush();
