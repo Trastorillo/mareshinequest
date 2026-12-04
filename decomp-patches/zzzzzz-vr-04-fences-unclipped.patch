@@ -1,0 +1,22 @@
+Reason: port (Mareshine Quest): the fences of Ricco Harbor (fence_normal, fence3x3, the revolving ones) are never clipped; clipped static fences were invisible in VR even with Mario hanging on them.
+--- a/src/MoveBG/MapObjManager.cpp
++++ b/src/MoveBG/MapObjManager.cpp
+@@ -552,6 +552,18 @@
+ 			clipFar = GXPC_AdaptiveDrawDistance(clipFar);
+ #endif
+ 		clipActorsAux(param_1, clipFar, unk3C);
++#ifdef TARGET_PC
++		// Mareshine (Quest): the fences (fence_normal, fence3x3, the revolving
++		// frames and panels) are never clipped. A clipped static fence hides
++		// its shape packets and skips viewCalc, and the big climbable fences
++		// of Ricco Harbor vanished even with Mario hanging on them.
++		for (int i = 0; i < mObjNum; ++i) {
++			TLiveActor* actor = getObj(i);
++			if (actor->isActorType(0x40000069)
++			    || actor->isActorType(0x4000006A))
++				actor->offLiveFlag(LIVE_FLAG_CLIPPED_OUT);
++		}
++#endif
+ 	}
+ }
+ 
