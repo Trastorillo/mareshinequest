@@ -52,6 +52,7 @@ const Item kGeneral[] = {
     {"SMS_VR_REFRESH", "Frecuencia de las gafas", "Más Hz: más suave, más batería", kStepper, OPTS(kRefresh)},
     {"SMS_VR_REPROJECTION", "Reproyección", "Cada imagen de las gafas, para donde están tus ojos", kSwitch},
     {"SMS_VR_CPU_BOOST", "CPU al máximo", "Más fluido donde manda la CPU; gasta más", kSwitch},
+    {"SMS_VR_SUPER_RES", "Super Resolution", "Las gafas enfocan la imagen (ventana, maqueta, inmersivo)", kSwitch},
 };
 const Item kWindow[] = {
     {"SMS_VR_RES_WINDOW", "Resolución máxima", "La resolución dinámica baja de aquí si hace falta", kRes},

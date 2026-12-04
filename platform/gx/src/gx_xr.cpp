@@ -57,6 +57,13 @@ namespace {
 // when the session started (LOCAL space), by default 5 m wide, 4.5 m away, at
 // eye height.
 const int kScreenW = 1920, kScreenH = 1080;
+// Each eye's image: the headset's recommended size times 1.25 (Quest 3: about 2100x2200), at least the screen's
+// width; set in initSession, before the swapchain, the pictures and the slots are made. The screen mode uses its
+// 16:9 part, centred in height (s_scrW x s_scrH from s_scrY: the same rows whichever way up the compositor counts
+// them); the VR modes all of it, so the eye's (fitted) view is not squeezed into
+// 1920x1080 any more.
+int s_eyeW = kScreenW, s_eyeH = kScreenH;
+int s_scrW = kScreenW, s_scrH = kScreenH, s_scrY = 0;
 
 struct VrSettings {
     float distance = 4.5f;  // m
@@ -67,6 +74,7 @@ struct VrSettings {
     float depth = 1.75f, far = 0.95f;  // GalaxyQuest's stereo_depth and stereo_far
     int refresh = 90;                  // Hz, the closest the headset has: 3 per frame of the game's 30 fps
     bool cpuBoost = false;             // XR_EXT_performance_settings' CPU boost; off leaves the level alone
+    bool superRes = true;              // Meta Quest Super Resolution on the VR modes' eye layer
     bool passthrough = false;          // the room around the screen instead of black
     // immersive VR: the diorama (gx_vr.h) instead of the screen
     bool immersive = false;
@@ -130,6 +138,7 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_TABLE_SHAPE")) vr.sphere = strcmp(v, "box") != 0;  // sphere or box
     else if (!strcmp(key, "SMS_VR_BUBBLE_SIZE")) vr.bubbleSize = clampf(f / 100.0f, 0.3f, 4.0f);  // cm
     else if (!strcmp(key, "SMS_VR_CPU_BOOST")) vr.cpuBoost = on;
+    else if (!strcmp(key, "SMS_VR_SUPER_RES")) vr.superRes = on;
     else if (!strcmp(key, "SMS_VR_REPROJECTION")) vr.reproj = on ? std::max(0, std::min(2, atoi(v) ? atoi(v) : 1)) : 0;
     else if (!strcmp(key, "SMS_VR_REPROJECTION_REFINE")) vr.reprojRefine = std::max(0, std::min(3, atoi(v)));
     else if (!strcmp(key, "SMS_VR_REPROJECTION_EDGES")) vr.reprojEdges = std::max(0, std::min(2, atoi(v)));
@@ -162,7 +171,7 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_DIORAMA_HEIGHT", "SMS_VR_DIORAMA_FOV", "SMS_VR_TABLE",
                                     "SMS_VR_TABLE_WIDTH", "SMS_VR_TABLE_DEPTH", "SMS_VR_TABLE_SPAN",
                                     "SMS_VR_TABLE_DISTANCE", "SMS_VR_TABLE_HEIGHT", "SMS_VR_TABLE_SHAPE",
-                                    "SMS_VR_BUBBLE_SIZE", "SMS_VR_CPU_BOOST", "SMS_VR_REPROJECTION",
+                                    "SMS_VR_BUBBLE_SIZE", "SMS_VR_CPU_BOOST", "SMS_VR_SUPER_RES", "SMS_VR_REPROJECTION",
                                     "SMS_VR_REPROJECTION_REFINE", "SMS_VR_REPROJECTION_EDGES",
                                     "SMS_VR_REPROJECTION_GRID", "SMS_VR_WINDOW", "SMS_VR_WINDOW_WIDTH",
                                     "SMS_VR_WINDOW_X", "SMS_VR_WINDOW_Y", "SMS_VR_WINDOW_DISTANCE",
@@ -201,6 +210,7 @@ struct Xr {
     bool hasRefreshRate = false;
     // XR_EXT_performance_settings: whether the CPU is boosted now
     bool hasPerfSettings = false, cpuBoosted = false;
+    bool hasLayerSettings = false;  // XR_FB_composition_layer_settings (Super Resolution)
     // passthrough (XR_FB_passthrough): made the first time it is turned on
     bool hasPassthrough = false, passthroughRunning = false;
     XrPassthroughFB passthrough = XR_NULL_HANDLE;
@@ -208,6 +218,8 @@ struct Xr {
     GLuint copyProg = 0;
     GLint copyULinear = -1, copyUFlip = -1, copyUAlpha = -1, copyUMasked = -1, copyUBg = -1;
     GLint copyUWindow = -1, copyUWinM = -1, copyUWinO = -1, copyUWinHalf = -1;
+    GLint copyUSrc = -1;  // the picture's used part (the screen mode's 16:9), in [0, 1] of it
+    int picW = kScreenW, picH = kScreenH;  // this frame's picture: the eye's image, or the screen's part
     // the eyes where the runtime puts them (this present), and the ones the
     // frame being presented was drawn for, with whether it is the diorama
     XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
@@ -394,6 +406,7 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     if (!strcmp(key, "SMS_VR_REFRESH")) return std::to_string(vr.refresh);
     if (!strcmp(key, "SMS_VR_REPROJECTION")) return std::to_string(vr.reproj);
     if (!strcmp(key, "SMS_VR_CPU_BOOST")) return vr.cpuBoost ? "1" : "0";
+    if (!strcmp(key, "SMS_VR_SUPER_RES")) return vr.superRes ? "1" : "0";
     if (!strcmp(key, "SMS_VR_IMMERSIVE")) return vr.immersive ? "1" : "0";
     if (!strcmp(key, "SMS_VR_TABLE")) return vr.table ? "1" : "0";
     if (!strcmp(key, "SMS_VR_WINDOW")) return vr.window ? "1" : "0";
@@ -588,6 +601,7 @@ uniform int u_window;
 uniform mat3 u_winM;
 uniform vec3 u_winO;
 uniform vec2 u_winHalf;
+uniform vec2 u_src;   // the picture's used part, from its corner (1, 1: all of it)
 in vec2 v_uv;
 out vec4 o_color;
 void main() {
@@ -606,7 +620,7 @@ void main() {
             return;
         }
     }
-    vec4 t = texture(u_tex, u_flip != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv);
+    vec4 t = texture(u_tex, (u_flip != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv) * u_src);
     vec3 c = t.rgb;
     vec2 m = vec2(1.0, 0.0);
     if (u_masked != 0) {
@@ -645,6 +659,8 @@ void main() {
     s_xr.copyUWinM = glGetUniformLocation(s_xr.copyProg, "u_winM");
     s_xr.copyUWinO = glGetUniformLocation(s_xr.copyProg, "u_winO");
     s_xr.copyUWinHalf = glGetUniformLocation(s_xr.copyProg, "u_winHalf");
+    s_xr.copyUSrc = glGetUniformLocation(s_xr.copyProg, "u_src");
+    glUniform2f(s_xr.copyUSrc, 1.0f, 1.0f);
     glUniform1i(glGetUniformLocation(s_xr.copyProg, "u_mask"), 1);
 
     // the right eye's picture only with stereoscopic 3D (gx_render's right eye EFB)
@@ -653,7 +669,7 @@ void main() {
     for (int i = 0; i < pictures; i++) {
         glGenTextures(1, &s_xr.pictureTex[i]);
         glBindTexture(GL_TEXTURE_2D, s_xr.pictureTex[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kScreenW, kScreenH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s_eyeW, s_eyeH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -707,6 +723,8 @@ bool initInstance() {
     if (s_xr.hasPassthrough) enable.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
     s_xr.hasPerfSettings = hasExtension(exts, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
     if (s_xr.hasPerfSettings) enable.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+    s_xr.hasLayerSettings = hasExtension(exts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+    if (s_xr.hasLayerSettings) enable.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
 
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM = vm;
@@ -852,6 +870,28 @@ bool initSession() {
     rs.poseInReferenceSpace.orientation.w = 1.0f;
     if (!ok(xrCreateReferenceSpace(s_xr.session, &rs, &s_xr.space), "xrCreateReferenceSpace")) return false;
 
+    // the eyes' image size (s_eyeW)
+    {
+        XrViewConfigurationView vc[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        uint32_t nv = 0;
+        if (XR_SUCCEEDED(xrEnumerateViewConfigurationViews(s_xr.instance, s_xr.system,
+                                                           XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &nv, vc)) &&
+            nv >= 1 && vc[0].recommendedImageRectWidth > 0) {
+            int w = int(lroundf(float(vc[0].recommendedImageRectWidth) * 1.25f)) & ~1;
+            int h = int(lroundf(float(vc[0].recommendedImageRectHeight) * 1.25f)) & ~1;
+            w = std::max(w, kScreenW);
+            h = std::max(h, kScreenW * 9 / 16);
+            if (vc[0].maxImageRectWidth) w = std::min(w, int(vc[0].maxImageRectWidth));
+            if (vc[0].maxImageRectHeight) h = std::min(h, int(vc[0].maxImageRectHeight));
+            s_eyeW = w;
+            s_eyeH = h;
+            s_scrW = w;
+            s_scrH = std::min(h, w * 9 / 16) & ~1;
+            s_scrY = (h - s_scrH) / 2;
+            logmsg("OpenXR: eye images %dx%d (recommended %ux%u), the screen's part %dx%d", w, h,
+                   vc[0].recommendedImageRectWidth, vc[0].recommendedImageRectHeight, s_scrW, s_scrH);
+        }
+    }
     uint32_t fmtCount = 0;
     xrEnumerateSwapchainFormats(s_xr.session, 0, &fmtCount, nullptr);
     std::vector<int64_t> fmts(fmtCount);
@@ -861,8 +901,8 @@ bool initSession() {
     sc.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
     sc.format = s_xr.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
     sc.sampleCount = 1;
-    sc.width = kScreenW * 2;
-    sc.height = kScreenH;
+    sc.width = s_eyeW * 2;
+    sc.height = s_eyeH;
     sc.faceCount = 1;
     sc.arraySize = 1;
     sc.mipCount = 1;
@@ -879,7 +919,7 @@ bool initSession() {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_xr.images[i].image, 0);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    logmsg("OpenXR: session ready, screen %dx%d per eye (%s), %u images", kScreenW, kScreenH,
+    logmsg("OpenXR: session ready, %dx%d per eye (%s), %u images", s_eyeW, s_eyeH,
            s_xr.srgb ? "sRGB" : "RGBA8", imgCount);
     return true;
 }
@@ -1577,7 +1617,7 @@ bool initSlots() {
     const GLenum fmt = s_xr.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
     bool complete = true;
     for (Slot& s : s_t.slots) {
-        s.color = makeTexture(fmt, 2 * kScreenW, kScreenH);
+        s.color = makeTexture(fmt, 2 * s_eyeW, s_eyeH);
         s.fbo = makeFbo(s.color);
         complete = complete && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         if (stereoAvailable()) {
@@ -1678,7 +1718,7 @@ void takeNewest() {
     uint32_t idx = 0;
     if (ok(xrAcquireSwapchainImage(x.swapchain, &acq, &idx), "xrAcquireSwapchainImage")) {
         if (ok(xrWaitSwapchainImage(x.swapchain, &wait), "xrWaitSwapchainImage")) {
-            blitTexture(s.color, 2 * kScreenW, kScreenH, x.imageFbos[idx], 2 * kScreenW, kScreenH);
+            blitTexture(s.color, 2 * s_eyeW, s_eyeH, x.imageFbos[idx], 2 * s_eyeW, s_eyeH);
             t.imageValid = true;
         }
         xrReleaseSwapchainImage(x.swapchain, &rel);
@@ -1696,7 +1736,7 @@ void takeNewest() {
     if (s.immersive && s.hasDepth && reproj::mode() > 0) {
         const XrPosef poses[2] = {s.views[0].pose, s.views[1].pose};
         const XrFovf fovs[2] = {s.views[0].fov, s.views[1].fov};
-        reproj::commit(s.color, kScreenW, kScreenH, s.depth, 2 * kDepthEyeW, kDepthEyeH, poses, fovs, s.tag,
+        reproj::commit(s.color, s_eyeW, s_eyeH, s.depth, 2 * kDepthEyeW, kDepthEyeH, poses, fovs, s.tag,
                        s.window ? &s.windowPose : nullptr, s.windowHalf[0], s.windowHalf[1]);
     } else {
         reproj::forget();
@@ -2058,7 +2098,7 @@ void threadFrame() {
                 projViews[eye].pose = cur->views[eye].pose;
                 projViews[eye].fov = cur->views[eye].fov;
                 projViews[eye].subImage.swapchain = x.swapchain;
-                projViews[eye].subImage.imageRect = {{eye * kScreenW, 0}, {kScreenW, kScreenH}};
+                projViews[eye].subImage.imageRect = {{eye * s_eyeW, 0}, {s_eyeW, s_eyeH}};
             }
         }
         proj.space = x.space;
@@ -2066,6 +2106,12 @@ void threadFrame() {
             proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         proj.viewCount = 2;
         proj.views = projViews;
+        // Meta Quest Super Resolution: the compositor's upscaling and sharpening of the eye images
+        static XrCompositionLayerSettingsFB superRes{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+        if (x.hasLayerSettings && vr.superRes) {
+            superRes.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
+            proj.next = &superRes;
+        }
         if (cur->window) {  // the frame first: what comes out of the window is drawn over it
             const int bars = frameLayers(winPose, 2.0f * winHalf[0], 2.0f * winHalf[1], &extra[extraCount]);
             for (int i = 0; i < bars; i++)
@@ -2126,10 +2172,10 @@ void threadFrame() {
         quad.space = x.space;
         quad.eyeVisibility = eyes == 1 ? XR_EYE_VISIBILITY_BOTH : eye == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;
         quad.subImage.swapchain = x.swapchain;
-        quad.subImage.imageRect = {{eye * kScreenW, 0}, {kScreenW, kScreenH}};
+        quad.subImage.imageRect = {{eye * s_eyeW, s_scrY}, {s_scrW, s_scrH}};
         quad.pose.orientation = {sinf(tilt / 2), 0.0f, 0.0f, cosf(tilt / 2)};
         quad.pose.position = {0.0f, vr.height + vr.distance * sinf(tilt), -vr.distance * cosf(tilt)};
-        quad.size = {vr.width, vr.width * kScreenH / kScreenW};
+        quad.size = {vr.width, vr.width * float(s_scrH) / float(s_scrW)};
         layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&quad;
     }
     const int panelFirst = extraCount;
@@ -2341,8 +2387,11 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
     g_presentStretch = s_xr.frameImmersive;  // each eye's picture fills its image
     fbo[0] = s_xr.pictureFbo[0];
     fbo[1] = s_xr.stereo ? s_xr.pictureFbo[1] : 0;
-    *w = kScreenW;
-    *h = kScreenH;
+    // the VR modes fill the eye's image; the screen its 16:9 part
+    s_xr.picW = s_xr.frameImmersive ? s_eyeW : s_scrW;
+    s_xr.picH = s_xr.frameImmersive ? s_eyeH : s_scrH;
+    *w = s_xr.picW;
+    *h = s_xr.picH;
     s_xr.inFrame = true;
     return true;
 }
@@ -2397,7 +2446,8 @@ void xrEndFrame() {
     const bool winMasked = win && vrTableMaskTexture(0, winBg);
     glUniform1i(s_xr.copyUWindow, win ? (winMasked ? 2 : 1) : 0);
     for (int eye = 0; eye < eyes; eye++) {  // left half, right half
-        glViewport(eye * kScreenW, 0, kScreenW, kScreenH);
+        glViewport(eye * s_eyeW, s_xr.frameImmersive ? 0 : s_scrY, s_xr.picW, s_xr.picH);
+        glUniform2f(s_xr.copyUSrc, float(s_xr.picW) / float(s_eyeW), float(s_xr.picH) / float(s_eyeH));
         if (win) {
             // the eye's lines of sight in the window's space: (u, v) of its picture to its frustum's tangents,
             // turned from the eye to the window
