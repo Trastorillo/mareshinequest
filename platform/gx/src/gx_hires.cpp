@@ -430,8 +430,43 @@ static bool s_workerStarted = false;
 // Completes an RGBA mip chain down to 1x1 with 2x2 box filtering, so every
 // replacement has all its levels (the sampler picks the ones the original
 // would use) whatever the pack supplied.
+// A cut-out texture (a fence, a grating: its alpha nearly all clear or solid, some of each): the share of its
+// texels at alpha 128 or more, else -1. Its box-filtered levels average thin wires into a grey alpha that the
+// game's alpha test throws away, so far away the fence broke into dots (Ricco Harbor); each generated level's
+// alpha is scaled to keep that share (alpha-tested mipmaps with preserved coverage).
+static float cutoutCoverage(const std::vector<uint8_t>& px, int w, int h) {
+    const size_t n = size_t(w) * h;
+    if (!n) return -1.0f;
+    size_t binary = 0, solid = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t a = px[i * 4 + 3];
+        if (a < 16 || a > 239) binary++;
+        if (a >= 128) solid++;
+    }
+    if (binary < n * 9 / 10 || solid == 0 || solid == n || solid < n / 50) return -1.0f;
+    return float(double(solid) / double(n));
+}
+static float coverageOf(const std::vector<uint8_t>& px, size_t n, float k) {
+    size_t c = 0;
+    for (size_t i = 0; i < n; i++) c += float(px[i * 4 + 3]) * k >= 127.5f;
+    return float(double(c) / double(n));
+}
+static void keepCoverage(std::vector<uint8_t>& px, int w, int h, float want) {
+    const size_t n = size_t(w) * h;
+    if (n < 4) return;
+    float lo = 0.5f, hi = 16.0f;
+    for (int i = 0; i < 12; i++) {
+        const float mid = 0.5f * (lo + hi);
+        if (coverageOf(px, n, mid) < want) lo = mid;
+        else hi = mid;
+    }
+    const float k = hi;
+    for (size_t i = 0; i < n; i++) px[i * 4 + 3] = uint8_t(std::min(255.0f, float(px[i * 4 + 3]) * k + 0.5f));
+}
+
 static void completeChain(Loaded* L) {
     if (L->compressed || L->levels.empty()) return;
+    const float coverage = L->arbitrary ? -1.0f : cutoutCoverage(L->levels[0], L->w, L->h);
     int lw = L->w, lh = L->h;
     for (size_t i = 1; i < L->levels.size(); i++) {
         lw = std::max(1, lw / 2);
@@ -451,6 +486,7 @@ static void completeChain(Loaded* L) {
                     dst[(size_t(y) * nw + x) * 4 + c] = uint8_t((sum + 2) / 4);
                 }
             }
+        if (coverage > 0.0f) keepCoverage(dst, nw, nh, coverage);
         L->levels.push_back(std::move(dst));
         lw = nw;
         lh = nh;
