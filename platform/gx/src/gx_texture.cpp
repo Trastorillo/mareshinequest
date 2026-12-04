@@ -225,7 +225,31 @@ float textureLodBias(int map) { return s_lodBias[map & 7]; }
 static const float kArbitraryMipThreshold = 14.0f;
 static float mipLevelDiff(const uint8_t* prev, uint32_t pw, uint32_t ph, const uint8_t* cur, uint32_t w, uint32_t h,
                           int ch) {
-    uint64_t sum = 0;
+    uint64_t sum = 0, counted = 0;
+    for (uint32_t y = 0; y < h; y++) {
+        const uint32_t y0 = std::min(2 * y, ph - 1), y1 = std::min(2 * y + 1, ph - 1);
+        for (uint32_t x = 0; x < w; x++) {
+            const uint32_t x0 = std::min(2 * x, pw - 1), x1 = std::min(2 * x + 1, pw - 1);
+            const uint8_t* a = prev + (size_t(y0) * pw + x0) * ch;
+            const uint8_t* b = prev + (size_t(y0) * pw + x1) * ch;
+            const uint8_t* c = prev + (size_t(y1) * pw + x0) * ch;
+            const uint8_t* d = prev + (size_t(y1) * pw + x1) * ch;
+            const uint8_t* o = cur + (size_t(y) * w + x) * ch;
+            // With alpha, only the colour where all of it is solid: a cut-out texture's (a fence's, a grating's)
+            // smaller levels keep their holes and wires sharp instead of a box blur's grey alpha, and the colour
+            // under its holes is anything. Counted as an effect, a fence sampled the GameCube's level at the
+            // internal resolution, and far away its wires broke into dots (Ricco Harbor).
+            if (ch == 4 && (a[3] < 128 || b[3] < 128 || c[3] < 128 || d[3] < 128 || o[3] < 128)) continue;
+            const int n = ch == 4 ? 3 : ch;
+            for (int i = 0; i < n; i++) {
+                const int diff = (a[i] + b[i] + c[i] + d[i] + 2) / 4 - int(o[i]);
+                sum += uint32_t(diff < 0 ? -diff : diff);
+            }
+            counted += uint64_t(n);
+        }
+    }
+    if (counted) return float(double(sum) / double(counted));
+    // nothing solid (a translucent picture, such as an effect's): all of every texel
     for (uint32_t y = 0; y < h; y++) {
         const uint32_t y0 = std::min(2 * y, ph - 1), y1 = std::min(2 * y + 1, ph - 1);
         for (uint32_t x = 0; x < w; x++) {
