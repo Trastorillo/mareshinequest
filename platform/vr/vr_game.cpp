@@ -26,6 +26,20 @@ extern "C" void port_vr_game_frame(void)
 			depth = ((m.x - eye.x) * dx + (m.y - eye.y) * dy + (m.z - eye.z) * dz) / len;
 		}
 	}
+	// a cutscene's camera (the intro's airport, court and jail) shows what it looks at, not Mario, who may be far
+	// off or out of the shot: the focus is the distance to what it looks at, or Mario's if he is nearer, and
+	// never far (a far focus with the shot's things close to the camera put them before the eyes, doubled)
+	if (gpCamera && gpCamera->isDemoCamera()) {
+		const JGeometry::TVec3<f32>& eye = gpCamera->mPosition;
+		const JGeometry::TVec3<f32>& at  = gpCamera->mTarget;
+		float dx = at.x - eye.x, dy = at.y - eye.y, dz = at.z - eye.z;
+		float look = sqrtf(dx * dx + dy * dy + dz * dz);
+		if (!(look > 1.0f))
+			look = 1000.0f;
+		if (depth > 0.0f && depth < look)
+			look = depth;
+		depth = look < 1000.0f ? look : 1000.0f;
+	}
 	GXPC_SetStereoFocus(depth > -1e30f && depth < 1e30f ? depth : 0.0f); // 0 for NaN too
 
 	// the view matrix is read where it is (CPolarSubCamera::perform makes it

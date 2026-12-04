@@ -82,6 +82,19 @@ void* sdlGetProc(const char* name) { return SDL_GL_GetProcAddress(name); }
 // SMS_PAD_DEVICE=name: only the game controller with that name (as Android or
 // SDL reports it, case ignored) is used; unset or empty uses every controller.
 bool padAllowed(int deviceIndex) {
+#ifdef SMS_GX_HAVE_XR
+    // The Quest's Touch controllers also show up in Android as game controllers ("Device 0x..."): the headset
+    // reads them through OpenXR (gx_xr), so as SDL controllers they would press buttons twice over (the right
+    // grip came in as a shoulder button, Z: the map, while the grips held the window or the world)
+    {
+        const char* n = SDL_GameControllerNameForIndex(deviceIndex);
+        if (n && (!strncmp(n, "Device 0x", 9) || strcasestr(n, "Oculus") || strcasestr(n, "Touch") ||
+                  strcasestr(n, "Quest"))) {
+            logmsg("Ignoring Game Controller %s (the headset's own controllers, read through OpenXR)", n);
+            return false;
+        }
+    }
+#endif
     const char* want = getenv("SMS_PAD_DEVICE");
     if (!want || !*want) return true;
     const char* name = SDL_GameControllerNameForIndex(deviceIndex);

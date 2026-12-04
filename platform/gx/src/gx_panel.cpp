@@ -89,10 +89,13 @@ const Item kImmersive[] = {
     {"reset_immersive", "Restablecer el mundo", "Otra vez delante de ti", kButton},
 };
 const Item kControls[] = {
-    {"", "L3 (clic del stick izquierdo)", "Abre y cierra este panel. R3: el mapa (Z)", kInfo},
+    {"", "Sticks", "Izquierdo: mueve a Mario. Derecho: la cámara", kInfo},
+    {"", "A, B, X, Y", "Los del mando de GameCube: A salta, B se lanza, X cambia la boquilla", kInfo},
+    {"", "Gatillos", "Izq.: L, centrar la cámara. Der.: R, el chorro, según lo aprietes", kInfo},
+    {"", "Menú (mando izq.), R3, L3", "Menú: Start, la pausa. R3: Z, el mapa. L3: abre y cierra este panel", kInfo},
     {"", "Los dos grips", "Coge la ventana, la maqueta o el mundo; separa o junta las manos: tamaño", kInfo},
-    {"", "Grip izquierdo + stick derecho", "La cámara: arriba / abajo, y a los lados adelante / atrás", kInfo},
-    {"", "Grip derecho + stick derecho", "Arriba / abajo: tamaño del mundo; a los lados: cuánto sale", kInfo},
+    {"", "Los dos grips + los dos gatillos", "Coge el HUD: muévelo, gíralo; separa o junta las manos: tamaño", kInfo},
+    {"", "Un grip + stick derecho", "Izq.: cámara arriba/abajo, adelante/atrás. Der.: tamaño del mundo", kInfo},
     {"", "En el panel", "Gatillo: pulsar. Stick izq.: filas y valores; der.: pestañas; B cierra", kInfo},
 };
 
@@ -106,7 +109,7 @@ const Tab kTabs[] = {TAB("General", kGeneral), TAB("Ventana", kWindow), TAB("Maq
                      TAB("Inmersivo", kImmersive), TAB("Mandos", kControls)};
 #undef TAB
 const int kTabCount = (int)(sizeof(kTabs) / sizeof(kTabs[0]));
-const int kMaxItems = 7;
+const int kMaxItems = 8;
 
 const int kTexW = 900;
 const float kRight = kTexW - 640.0f;

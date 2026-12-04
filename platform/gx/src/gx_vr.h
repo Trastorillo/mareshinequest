@@ -42,6 +42,8 @@ struct VrParams {
 bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2][16], const VrParams& params);
 // This game frame is drawn as the diorama (gx_render).
 bool vrImmersive();
+// A cutscene movie plays (the cutscene frame's flag, gx_render): the VR modes show it on the flat screen.
+bool moviePlaying();
 // Once a frame, at the display copy: the world follows Mario (dt seconds).
 void vrFrame(double dt);
 // A world draw's clip-from-game-view matrix for eye `eye` (0 left, 1 right;

@@ -162,6 +162,7 @@ static bool s_hudStereo = false;    // GXPC_SetHud, whatever the widescreen HUD 
 // each tells its true coverage whatever its blending (vrHudKey).
 static GLuint s_hudFbo, s_hudTex, s_hudDepth, s_hudPic, s_hudPicFbo;
 static GLuint s_hudFboW, s_hudTexW, s_hudDepthW, s_hudKeyProg;
+static GLuint s_hudVeilProg, s_hudVeilTex, s_hudVeilFbo;  // the veil over the HUD (kHudVeilFs)
 // The tabletop's mask, each eye's at its display copy: how much of each pixel
 // is the table (the world's depth on it; its edges fade out), for gx_xr.
 static GLuint s_tabMask[2], s_tabMaskProg;
@@ -727,8 +728,32 @@ static int s_postW, s_postH;
 
 // The HUD's coverage from its pictures over black (u_b) and over white (u_w):
 // what shows the background through it is transparent; premultiplied colour.
-// Coverage under 12% (a tint over the whole picture) counts as none.
+// A veil over the whole picture (the game's own tint or shade, u_v: see
+// kHudVeilFs) counts as none,
+// and so does coverage under 12%. A heavier veil (a fade to black, a menu's
+// darkening) is kept more and more, all of it from 60%.
 static const char* kHudKeyFs =
+#ifdef SMS_GLES
+    "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n"
+#else
+    "#version 330 core\n"
+#endif
+    "uniform sampler2D u_b;\nuniform sampler2D u_w;\nuniform sampler2D u_v;\nin vec2 v_uv;\nlayout(location = 0) out vec4 o_color;\n"
+    "void main() {\n"
+    "  vec3 b = texture(u_b, v_uv).rgb, w = texture(u_w, v_uv).rgb;\n"
+    "  float a = clamp(1.0 - dot(w - b, vec3(1.0 / 3.0)), 0.0, 1.0);\n"
+    "  float veil = texture(u_v, vec2(0.5)).r;\n"
+    "  float t = max(0.12, (veil + 0.04) * (1.0 - smoothstep(0.3, 0.6, veil)));\n"
+    "  float k = clamp((a - t) / (1.0 - t), 0.0, 1.0);\n"
+    "  o_color = vec4(min(b, vec3(a)) * (a > 0.0 ? k / a : 0.0), k);\n"
+    "}\n";
+
+// The veil over the HUD (hudVeil, once a frame into a 1x1 target): the game's
+// tint or shade over the whole picture, as the coverage on a grid of points
+// over all of it; when most of them have some, the least of those (the HUD's
+// markers cover more), else none. Part of the target may be outside the
+// game's picture, with nothing on it.
+static const char* kHudVeilFs =
 #ifdef SMS_GLES
     "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n"
 #else
@@ -736,12 +761,49 @@ static const char* kHudKeyFs =
 #endif
     "uniform sampler2D u_b;\nuniform sampler2D u_w;\nin vec2 v_uv;\nlayout(location = 0) out vec4 o_color;\n"
     "void main() {\n"
-    "  vec3 b = texture(u_b, v_uv).rgb, w = texture(u_w, v_uv).rgb;\n"
-    "  float a = clamp(1.0 - dot(w - b, vec3(1.0 / 3.0)), 0.0, 1.0);\n"
-    // a faint veil over the whole picture (the game's own light tint) is dropped: only the HUD stays
-    "  float k = clamp((a - 0.12) / 0.88, 0.0, 1.0);\n"
-    "  o_color = vec4(min(b, vec3(a)) * (a > 0.0 ? k / a : 0.0), k);\n"
+    "  float some = 0.0, least = 1.0;\n"
+    "  for (int j = 0; j < 6; j++)\n"
+    "    for (int i = 0; i < 8; i++) {\n"
+    "      vec2 uv = vec2((float(i) + 0.5) / 8.0, (float(j) + 0.5) / 6.0);\n"
+    "      float c = clamp(1.0 - dot(texture(u_w, uv).rgb - texture(u_b, uv).rgb, vec3(1.0 / 3.0)), 0.0, 1.0);\n"
+    "      if (c > 0.03) {\n"
+    "        some += 1.0;\n"
+    "        least = min(least, c);\n"
+    "      }\n"
+    "    }\n"
+    "  o_color = vec4(some > 0.6 * 48.0 ? least : 0.0, 0.0, 0.0, 1.0);\n"
     "}\n";
+
+// Diagnosis of the HUD's panel: with hud_dump beside settings.txt, the next immersive frame's HUD over black, over
+// white and its panel picture are written there as hud_b.pam, hud_w.pam and hud_key.pam (RGBA), and hud_dump goes.
+static void hudDumpCheck() {
+    static int s_check = 0;
+    if (++s_check % 15) return;
+    const char* settings = getenv("SMS_SETTINGS");
+    if (!settings) return;
+    std::string dir = settings;
+    const size_t slash = dir.find_last_of('/');
+    dir = slash == std::string::npos ? std::string(".") : dir.substr(0, slash);
+    const std::string trigger = dir + "/hud_dump";
+    struct stat st;
+    if (stat(trigger.c_str(), &st) != 0) return;
+    remove(trigger.c_str());
+    const GLuint fbos[3] = {s_hudFbo, s_hudFboW, s_hudPicFbo};
+    const char* names[3] = {"hud_b.pam", "hud_w.pam", "hud_key.pam"};
+    std::vector<unsigned char> px(size_t(s_hudW) * size_t(s_hudH) * 4);
+    for (int i = 0; i < 3; i++) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[i]);
+        glReadPixels(0, 0, s_hudW, s_hudH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        const std::string path = dir + "/" + names[i];
+        if (FILE* f = fopen(path.c_str(), "wb")) {
+            fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", s_hudW, s_hudH);
+            fwrite(px.data(), 1, px.size(), f);
+            fclose(f);
+        }
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    logmsg("HUD dumped into %s (%dx%d, scale %.2f of %.2f)", dir.c_str(), s_hudW, s_hudH, s_scale, s_scaleMax);
+}
 
 // The tabletop mask from the eye's depth (u_depth, the EFB: row 0 its top):
 // the table's edges and its cut below fading, or the bubble's edge (u_sphere).
@@ -1267,6 +1329,20 @@ void rendererInit(int efbScale) {
         glUseProgram(s_hudKeyProg);
         glUniform1i(glGetUniformLocation(s_hudKeyProg, "u_b"), 0);
         glUniform1i(glGetUniformLocation(s_hudKeyProg, "u_w"), 1);
+        glUniform1i(glGetUniformLocation(s_hudKeyProg, "u_v"), 2);
+        s_hudVeilProg = compileProgram(kPostVs, kHudVeilFs);
+        glUseProgram(s_hudVeilProg);
+        glUniform1i(glGetUniformLocation(s_hudVeilProg, "u_b"), 0);
+        glUniform1i(glGetUniformLocation(s_hudVeilProg, "u_w"), 1);
+        glGenTextures(1, &s_hudVeilTex);
+        glBindTexture(GL_TEXTURE_2D, s_hudVeilTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glGenFramebuffers(1, &s_hudVeilFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_hudVeilFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_hudVeilTex, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_hudPicFbo);
         glClearColor(0, 0, 0, 1);
         glClearDepth(1.0);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -2240,7 +2316,13 @@ static void setImmUniform(const ShaderProgram* sp, int eye) {
     static const float kZero[16] = {};
     unsigned id = 0;
     const float* m = eye < 0 ? kZero : vrDrawMatrix(eye, &id);
-    const int tabOff = s_vrNoClip && vrWindow() ? 1 : 0;
+    // not cut either: the draws that only keep the game's books in the EFB's alpha, writing neither colour nor
+    // depth (the shadow volumes' passes: their box clears it, their front faces mark it, then their back faces
+    // darken by it). Cut where the table or the window ends, a mark or a clear could be lost while the darkening
+    // stays, and the alpha left there by other draws darkened a part of the level (Delfino Plaza's water)
+    const uint32_t zm = g.bp[BP_ZMODE];
+    const bool booksOnly = !((g.bp[BP_CMODE0] >> 3) & 1) && !((zm & 1) && ((zm >> 4) & 1));
+    const int tabOff = (s_vrNoClip && vrWindow()) || (booksOnly && (vrTable() || vrWindow())) ? 1 : 0;
     if (sp->immId == id && sp->tabOff == tabOff) return;
     sp->immId = id;
     sp->tabOff = tabOff;
@@ -2732,10 +2814,7 @@ static void copyEfb(uint32_t ctrl) {
         if ((vrTable() || vrWindow()) && s_stereoOn) tableMask(scaledX, scaledY, scaledW, scaledH);
         if (vrImmersive() && s_stereoOn) eyeDepth(scaledX, scaledY, scaledW, scaledH);
         if (vrImmersive()) {  // the frame's HUD for its panel, and a clear target for the next
-            glBindFramebuffer(GL_FRAMEBUFFER, s_hudPicFbo);
-            glViewport(0, 0, s_hudW, s_hudH);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glUseProgram(s_hudKeyProg);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, s_hudTexW);
             glBindSampler(1, 0);
@@ -2743,8 +2822,21 @@ static void copyEfb(uint32_t ctrl) {
             glBindTexture(GL_TEXTURE_2D, s_hudTex);
             glBindSampler(0, 0);
             glBindVertexArray(s_copyVao);
+            // the veil, then the panel's picture without it
+            glBindFramebuffer(GL_FRAMEBUFFER, s_hudVeilFbo);
+            glViewport(0, 0, 1, 1);
+            glUseProgram(s_hudVeilProg);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, s_hudVeilTex);
+            glBindSampler(2, 0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindFramebuffer(GL_FRAMEBUFFER, s_hudPicFbo);
+            glViewport(0, 0, s_hudW, s_hudH);
+            glUseProgram(s_hudKeyProg);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             glBindVertexArray(s_vao);
+            hudDumpCheck();
             glClearDepth(1.0);
             glDepthMask(GL_TRUE);
             for (int i = 0; i < 2; i++) {
@@ -3329,6 +3421,11 @@ extern "C" void GXPC_SetBackdropMovie(const char* ownOverlay) {
     }
 }
 extern "C" void GXPC_SetBackdropActive(int on) { GXPC_SetBackdropMovie(on ? "" : nullptr); }
+extern "C++" {
+namespace gx {
+bool moviePlaying() { return s_backdropOn; }
+}  // namespace gx
+}
 // the movie's width in the game's 640-wide units (more when it is drawn
 // across the widened frame), so the frame goes only beside it
 static float s_movieWidth = 640.0f;

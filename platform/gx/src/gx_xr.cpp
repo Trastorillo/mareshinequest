@@ -107,6 +107,13 @@ struct VrSettings {
     float tableX = 0.0f, tableYaw = 0.0f, dioramaX = 0.0f, dioramaYaw = 0.0f;
     // each mode's top internal resolution (render scale; 0: the launcher's)
     float resWindow = 0.0f, resTable = 0.0f, resImmersive = 0.0f;
+    // the HUD's panel where the grips and the triggers left it, by mode (Mode): its middle and its turn in the
+    // mode's frame (the window's, the table's, the room's for the immersive mode), its width; not set: the mode's
+    // own place for it (SMS_VR_HUD_WINDOW, _TABLE, _IMMERSIVE = x,y,z,yaw,pitch,width or "default")
+    struct HudPlace {
+        bool set = false;
+        float x = 0.0f, y = 0.0f, z = 0.0f, yaw = 0.0f, pitch = 0.0f, w = 1.1f;
+    } hud[4];
 };
 
 float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -161,6 +168,23 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_RES_WINDOW")) vr.resWindow = clampf(f, 0.0f, 8.0f);
     else if (!strcmp(key, "SMS_VR_RES_TABLE")) vr.resTable = clampf(f, 0.0f, 8.0f);
     else if (!strcmp(key, "SMS_VR_RES_IMMERSIVE")) vr.resImmersive = clampf(f, 0.0f, 8.0f);
+    else if (!strncmp(key, "SMS_VR_HUD_", 11)) {
+        const char* m = key + 11;
+        const int i = !strcmp(m, "WINDOW") ? 1 : !strcmp(m, "TABLE") ? 2 : !strcmp(m, "IMMERSIVE") ? 3 : 0;
+        if (i) {
+            VrSettings::HudPlace h;
+            if (sscanf(v, "%f,%f,%f,%f,%f,%f", &h.x, &h.y, &h.z, &h.yaw, &h.pitch, &h.w) == 6) {
+                h.set = true;
+                h.x = clampf(h.x, -10.0f, 10.0f);
+                h.y = clampf(h.y, -10.0f, 10.0f);
+                h.z = clampf(h.z, -10.0f, 10.0f);
+                h.yaw = remainderf(h.yaw, 360.0f);
+                h.pitch = clampf(h.pitch, -89.0f, 89.0f);
+                h.w = clampf(h.w, 0.1f, 6.0f);
+            }
+            vr.hud[i] = h;
+        }
+    }
     else if (!dynresSetting(key, v)) drawDistSetting(key, v);  // dynamic resolution, the draw distances
 }
 
@@ -178,7 +202,8 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_WINDOW_YAW", "SMS_VR_WINDOW_PITCH", "SMS_VR_WINDOW_SCALE",
                                     "SMS_VR_WINDOW_DEPTH", "SMS_VR_WINDOW_POPOUT", "SMS_VR_WINDOW_LIFT", "SMS_VR_TABLE_X", "SMS_VR_TABLE_YAW",
                                     "SMS_VR_DIORAMA_X", "SMS_VR_DIORAMA_YAW", "SMS_VR_RES_WINDOW",
-                                    "SMS_VR_RES_TABLE", "SMS_VR_RES_IMMERSIVE"};
+                                    "SMS_VR_RES_TABLE", "SMS_VR_RES_IMMERSIVE", "SMS_VR_HUD_WINDOW",
+                                    "SMS_VR_HUD_TABLE", "SMS_VR_HUD_IMMERSIVE"};
 
 struct Xr {
     bool active = false;    // the session exists
@@ -202,6 +227,9 @@ struct Xr {
     // the game's picture (one per eye), drawn as for a window, then copied to the swapchain
     GLuint pictureTex[2] = {0, 0}, pictureFbo[2] = {0, 0};
     bool stereo = false;  // this frame has both eyes' pictures
+    // the screen's 3D for the next frame and the one presented: the screen mode's only (in the VR modes the screen
+    // stands in for the diorama in the cutscenes, the intro's: flat, as both eyes can always focus it)
+    bool nextScreen3d = false, frameScreen3d = false;
     // settings, read again when settings.txt changes
     VrSettings vr;
     time_t settingsTime = 0;
@@ -235,6 +263,7 @@ struct Xr {
     std::vector<XrSwapchainImageOpenGLESKHR> hudImages;
     std::vector<GLuint> hudFbos;
     int hudW = 0, hudH = 0;
+    float hudAspect = 9.0f / 16.0f;  // its height over its width, for the grips (the game thread's copy)
     // controllers
     XrActionSet actionSet = XR_NULL_HANDLE;
     XrAction move = XR_NULL_HANDLE, camera = XR_NULL_HANDLE;
@@ -385,6 +414,47 @@ void windowHalf(const VrSettings& vr, float half[2]) {
     half[1] = half[0] * 9.0f / 16.0f;
 }
 
+// The HUD panel's frame in a mode: the window's place (winPose: where it is now, else as the settings have it), the
+// table's, the room (the immersive mode)
+XrPosef hudFrame(const VrSettings& vr, Mode m, const XrPosef* winPose) {
+    if (m == kModeWindow) return winPose ? *winPose : placeOf(vr, m);
+    if (m == kModeTable) return placeOf(vr, m);
+    return {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
+}
+// The HUD's place in that frame and its width: where the grips and the triggers left it, else the mode's own place
+// for it. head: between the eyes, in the frame; aspect: the HUD's height over its width.
+void hudLocal(const VrSettings& vr, Mode m, const XrVector3f& head, float aspect, const float winHalf[2],
+              XrPosef* local, float* w) {
+    const VrSettings::HudPlace& h = vr.hud[m];
+    if (h.set) {
+        local->orientation = qmul(qyaw(h.yaw * kDeg), qpitch(h.pitch * kDeg));
+        local->position = {h.x, h.y, h.z};
+        *w = h.w;
+        return;
+    }
+    if (m == kModeTable) {
+        // over the table's far half, turned to you (only about the vertical), as Mario Strikers' scoreboard hangs
+        // over its pitch; the bubble: over its far side, its bottom a little over Mario, out of the way of what is
+        // around him (it follows the bubble's size as the grips change it)
+        const float size = vr.sphere ? vr.bubbleSize : vr.tableWidth;
+        *w = std::min(1.0f, std::max(0.5f, 0.8f * size));
+        const float hh = *w * aspect;
+        const float cx = 0.0f;
+        const float cz = -(vr.sphere ? 0.3f * vr.bubbleSize : 0.25f * vr.tableDepth);
+        const float bottom = vr.sphere ? std::max(0.3f, 0.3f * vr.bubbleSize) : 0.3f;
+        *local = {qyaw(atan2f(head.x - cx, head.z - cz)), {cx, bottom + 0.5f * hh, cz}};
+    } else if (m == kModeWindow) {
+        // over the window, a little in front of it, as big as fits in it
+        *w = 2.0f * winHalf[0];
+        if (*w * aspect > 2.0f * winHalf[1]) *w = 2.0f * winHalf[1] / aspect;
+        *local = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.004f}};
+    } else {
+        // before you, a little low
+        *w = 1.1f;
+        *local = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, -0.15f, -1.3f}};
+    }
+}
+
 // A number as settings.txt has it: no trailing zeros
 std::string num(float f) {
     char t[32];
@@ -438,6 +508,13 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     if (!strcmp(key, "SMS_VR_DIORAMA_DISTANCE")) return num(vr.dioramaDistance);
     if (!strcmp(key, "SMS_VR_DIORAMA_YAW")) return num(vr.dioramaYaw);
     if (!strcmp(key, "SMS_VR_DIORAMA_FOV")) return pct(vr.dioramaFov);
+    if (!strncmp(key, "SMS_VR_HUD_", 11)) {
+        const char* m = key + 11;
+        const int i = !strcmp(m, "WINDOW") ? 1 : !strcmp(m, "TABLE") ? 2 : !strcmp(m, "IMMERSIVE") ? 3 : 0;
+        const VrSettings::HudPlace& h = vr.hud[i];
+        if (!i || !h.set) return "default";
+        return num(h.x) + "," + num(h.y) + "," + num(h.z) + "," + num(h.yaw) + "," + num(h.pitch) + "," + num(h.w);
+    }
     return "";
 }
 
@@ -446,13 +523,14 @@ std::vector<const char*> placeKeys(Mode m) {
     if (m == kModeWindow)
         return {"SMS_VR_WINDOW_X", "SMS_VR_WINDOW_Y", "SMS_VR_WINDOW_DISTANCE", "SMS_VR_WINDOW_YAW",
                 "SMS_VR_WINDOW_PITCH", "SMS_VR_WINDOW_WIDTH", "SMS_VR_WINDOW_SCALE", "SMS_VR_WINDOW_POPOUT",
-                "SMS_VR_WINDOW_DEPTH", "SMS_VR_WINDOW_LIFT"};
+                "SMS_VR_WINDOW_DEPTH", "SMS_VR_WINDOW_LIFT", "SMS_VR_HUD_WINDOW"};
     if (m == kModeTable)
         return {"SMS_VR_TABLE_X", "SMS_VR_TABLE_HEIGHT", "SMS_VR_TABLE_DISTANCE", "SMS_VR_TABLE_YAW",
-                "SMS_VR_BUBBLE_SIZE", "SMS_VR_TABLE_SPAN", "SMS_VR_TABLE_WIDTH", "SMS_VR_TABLE_DEPTH"};
+                "SMS_VR_BUBBLE_SIZE", "SMS_VR_TABLE_SPAN", "SMS_VR_TABLE_WIDTH", "SMS_VR_TABLE_DEPTH",
+                "SMS_VR_HUD_TABLE"};
     if (m == kModeImmersive)
         return {"SMS_VR_DIORAMA_X", "SMS_VR_DIORAMA_HEIGHT", "SMS_VR_DIORAMA_DISTANCE", "SMS_VR_DIORAMA_YAW",
-                "SMS_VR_WORLD_SCALE"};
+                "SMS_VR_WORLD_SCALE", "SMS_VR_HUD_IMMERSIVE"};
     return {};
 }
 
@@ -524,12 +602,14 @@ void panelAction(const char* what) {
         panelSet("SMS_VR_WINDOW_DEPTH", num(d.windowDepth).c_str());
         panelSet("SMS_VR_WINDOW_POPOUT", num(d.windowPopout).c_str());
         panelSet("SMS_VR_WINDOW_LIFT", "0");
+        panelSet("SMS_VR_HUD_WINDOW", "default");
     } else if (!strcmp(what, "reset_table")) {
         const VrSettings d;
         panelSet("SMS_VR_TABLE_X", "0");
         panelSet("SMS_VR_TABLE_YAW", "0");
         panelSet("SMS_VR_TABLE_DISTANCE", num(d.tableDistance).c_str());
         panelSet("SMS_VR_TABLE_HEIGHT", num(d.tableHeight).c_str());
+        panelSet("SMS_VR_HUD_TABLE", "default");
     } else if (!strcmp(what, "reset_immersive")) {
         const VrSettings d;
         panelSet("SMS_VR_DIORAMA_X", "0");
@@ -537,6 +617,7 @@ void panelAction(const char* what) {
         panelSet("SMS_VR_DIORAMA_DISTANCE", num(d.dioramaDistance).c_str());
         panelSet("SMS_VR_DIORAMA_HEIGHT", num(d.dioramaHeight).c_str());
         panelSet("SMS_VR_WORLD_SCALE", "100");
+        panelSet("SMS_VR_HUD_IMMERSIVE", "default");
     }
 }
 
@@ -1271,6 +1352,7 @@ bool initHudSwapchain(int w, int h) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     s_xr.hudW = w;
+    s_xr.hudAspect = float(h) / float(w);
     s_xr.hudH = h;
     return true;
 }
@@ -1389,15 +1471,20 @@ void scaleWorld(VrSettings& vr, Mode m, float k) {
 //   camera forward or back (Mario nearer or further).
 // - the right grip and the right stick: up or down, the world bigger or smaller (twice or half a second at full
 //   tilt); right or left, the window's pop-out further or less far toward the player.
-// The right stick does not reach the game while a grip is held. Saved to settings.txt when both let go.
-// stick: the right stick; dt: seconds since the last input.
-void placeGrips(bool gripL, bool gripR, XrVector2f stick, float dt, SmsXrPad& p) {
+// - both grips and both triggers: the hands hold the HUD's panel instead. It follows them as the window does
+//   (moved, turned, tilted), and the hands apart or together make it bigger or smaller; it stays where it is left,
+//   in the mode's frame (on the window, over the table, in the room).
+// The right stick does not reach the game while a grip is held, nor the triggers while both are. Saved to
+// settings.txt when both let go.
+// stick: the right stick; trigL, trigR: the triggers; dt: seconds since the last input.
+void placeGrips(bool gripL, bool gripR, float trigL, float trigR, XrVector2f stick, float dt, SmsXrPad& p) {
     Xr& x = s_xr;
     VrSettings& vr = x.vr;
     const Mode m = x.nextImmersive ? modeOf(vr) : kModeScreen;
     auto dead = [](float v) { return fabsf(v) > 0.2f ? (v - (v > 0 ? 0.2f : -0.2f)) / 0.8f : 0.0f; };
     if ((gripL || gripR) && m != kModeScreen && (!x.adjusting || x.adjustMode == m)) {
-        const int phase = gripL && gripR ? 2 : gripL ? 1 : 3;
+        const bool hudGrab = gripL && gripR && trigL > 0.5f && trigR > 0.5f;
+        const int phase = hudGrab ? 4 : gripL && gripR ? 2 : gripL ? 1 : 3;
         if (!x.adjusting || x.phase != phase) {
             x.adjusting = true;
             x.adjustMode = m;
@@ -1405,7 +1492,55 @@ void placeGrips(bool gripL, bool gripR, XrVector2f stick, float dt, SmsXrPad& p)
             x.grabbed = false;
         }
         const float sx = dead(stick.x), sy = dead(stick.y);
-        if (phase == 2) {
+        if (phase == 4) {
+            XrPosef hl, hr;
+            if (handPose(0, &hl) && handPose(1, &hr)) {
+                const XrVector3f mid = vscale(vadd(hl.position, hr.position), 0.5f);
+                const XrVector3f v = vsub(hr.position, hl.position);
+                const float dist = sqrtf(vdot(v, v)), lineYaw = atan2f(-v.z, v.x);
+                float yl = 0.0f, pl = 0.0f, yr = 0.0f, pr = 0.0f;
+                yawPitchOf(hl.orientation, &yl, &pl);
+                yawPitchOf(hr.orientation, &yr, &pr);
+                const XrPosef frame = hudFrame(vr, m, nullptr);
+                if (!x.grabbed) {
+                    // where the HUD is now, in the room
+                    XrPosef head{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
+                    if (x.viewsValid)
+                        head.position = vscale(vadd(x.views[0].pose.position, x.views[1].pose.position), 0.5f);
+                    float wh[2];
+                    windowHalf(vr, wh);
+                    XrPosef local;
+                    float w = 1.1f;
+                    hudLocal(vr, m, inFrame(frame, head).position, x.hudAspect, wh, &local, &w);
+                    x.place0 = fromFrame(frame, local);
+                    x.size0 = w;
+                    x.hand0.position = mid;
+                    x.lineYaw0 = lineYaw;
+                    x.handPitch0 = 0.5f * (pl + pr);
+                    x.dist0 = std::max(dist, 0.02f);
+                    x.grabbed = true;
+                } else {
+                    const float dyaw = remainderf(lineYaw - x.lineYaw0, 2.0f * 3.14159265f);
+                    float yaw0 = 0.0f, pitch0 = 0.0f;
+                    yawPitchOf(x.place0.orientation, &yaw0, &pitch0);
+                    const float pitch = clampf(pitch0 + 0.5f * (pl + pr) - x.handPitch0, -1.55f, 1.55f);
+                    XrPosef np;
+                    np.orientation = qmul(qyaw(yaw0 + dyaw), qpitch(pitch));
+                    np.position = vadd(mid, qrot(qyaw(dyaw), vsub(x.place0.position, x.hand0.position)));
+                    const XrPosef local = inFrame(frame, np);
+                    float ly = 0.0f, lp = 0.0f;
+                    yawPitchOf(local.orientation, &ly, &lp);
+                    VrSettings::HudPlace& h = vr.hud[m];
+                    h.set = true;
+                    h.x = clampf(local.position.x, -10.0f, 10.0f);
+                    h.y = clampf(local.position.y, -10.0f, 10.0f);
+                    h.z = clampf(local.position.z, -10.0f, 10.0f);
+                    h.yaw = ly / kDeg;
+                    h.pitch = clampf(lp / kDeg, -89.0f, 89.0f);
+                    h.w = clampf(x.size0 * dist / x.dist0, 0.1f, 6.0f);
+                }
+            }
+        } else if (phase == 2) {
             XrPosef hl, hr;
             if (handPose(0, &hl) && handPose(1, &hr)) {
                 const XrVector3f mid = vscale(vadd(hl.position, hr.position), 0.5f);
@@ -1459,6 +1594,7 @@ void placeGrips(bool gripL, bool gripR, XrVector2f stick, float dt, SmsXrPad& p)
         savePlace(x.adjustMode);
     }
     if (x.adjusting) p.substickX = p.substickY = 0;
+    if (x.adjusting && gripL && gripR) p.triggerLeft = p.triggerRight = 0;  // no water while both hands hold
 }
 
 void endAdjusting() {
@@ -1528,7 +1664,7 @@ void updateInput() {
             s_xr.afterPanel = false;
         }
     }
-    placeGrips(gripL, gripR, c, dt, p);
+    placeGrips(gripL, gripR, trigL, trigR, c, dt, p);
     s_xr.pad = p;
 }
 
@@ -2120,46 +2256,22 @@ void threadFrame() {
         }
         layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&proj;
         if (cur->hasHud && t.hudValid) {  // the HUD and menus on a panel before you, a little low
-            const VrSettings& fv = cur->vr;
             hud.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             hud.space = x.space;
             hud.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
             hud.subImage.swapchain = x.hudSwapchain;
             hud.subImage.imageRect = {{0, 0}, {x.hudW, x.hudH}};
-            hud.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-            hud.pose.position = {0.0f, -0.15f, -1.3f};
-            hud.size = {1.1f, 1.1f * float(x.hudH) / float(x.hudW)};
-            if (cur->table) {
-                // over the table's far half, turned to you (only about the vertical), as Mario
-                // Strikers' scoreboard hangs over its pitch
-                // (in the table's own frame: its anchor at the origin, turned as the grip left it)
-                const XrPosef place = placeOf(fv, kModeTable);
-                XrPosef mid = cur->views[0].pose;
-                mid.position = vscale(vadd(cur->views[0].pose.position, cur->views[1].pose.position), 0.5f);
-                const XrVector3f eye = inFrame(place, mid).position;
-                const float ex = eye.x, ez = eye.z;
-                // (the bubble: over its far side, its bottom a little over Mario, out of the way of
-                // what is around him; it follows the bubble's size as the grips change it)
-                const float size = fv.sphere ? fv.bubbleSize : fv.tableWidth;
-                const float w = std::min(1.0f, std::max(0.5f, 0.8f * size));
-                const float h = w * float(x.hudH) / float(x.hudW);
-                const float cx = 0.0f;
-                const float cz = -(fv.sphere ? 0.3f * fv.bubbleSize : 0.25f * fv.tableDepth);
-                const float bottom = fv.sphere ? std::max(0.3f, 0.3f * fv.bubbleSize) : 0.3f;
-                const float yaw = atan2f(ex - cx, ez - cz);
-                hud.pose = fromFrame(place, {qyaw(yaw), {cx, bottom + 0.5f * h, cz}});
-                hud.size = {w, h};
-            }
-            if (cur->window) {
-                // over the window, a little in front of it, as big as fits in it
-                float w = 2.0f * winHalf[0], h = w * float(x.hudH) / float(x.hudW);
-                if (h > 2.0f * winHalf[1]) {
-                    w *= 2.0f * winHalf[1] / h;
-                    h = 2.0f * winHalf[1];
-                }
-                hud.pose = fromFrame(winPose, {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.004f}});
-                hud.size = {w, h};
-            }
+            // where the grips and the triggers left it in the mode's frame, or the mode's own place for it
+            const Mode hm = cur->table ? kModeTable : cur->window ? kModeWindow : kModeImmersive;
+            const XrPosef frame = hudFrame(vr, hm, cur->window ? &winPose : nullptr);
+            XrPosef mid = cur->views[0].pose;
+            mid.position = vscale(vadd(cur->views[0].pose.position, cur->views[1].pose.position), 0.5f);
+            const float aspect = float(x.hudH) / float(x.hudW);
+            XrPosef local;
+            float w = 1.1f;
+            hudLocal(vr, hm, inFrame(frame, mid).position, aspect, winHalf, &local, &w);
+            hud.pose = fromFrame(frame, local);
+            hud.size = {w, w * aspect};
             layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&hud;
         }
     }
@@ -2365,7 +2477,8 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
             }
             eyeProjection(f, 0.05f, 2000.0f, proj[e]);
         }
-        imm = vrConfigure(mode != kModeScreen, proj, view, p);
+        // the movies on the flat screen, the VR mode again once they end
+        imm = vrConfigure(mode != kModeScreen && !moviePlaying(), proj, view, p);
     } else {
         float none[2][16] = {};
         vrConfigure(false, none, none, VrParams());
@@ -2378,9 +2491,11 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
     s_xr.nextWindowHalf[1] = winHalf[1];
     s_xr.nextViews[0] = drawViews[0];
     s_xr.nextViews[1] = drawViews[1];
-    s_xr.stereo = (vr.stereo || s_xr.frameImmersive) && s_xr.pictureFbo[1];
+    s_xr.frameScreen3d = s_xr.nextScreen3d;
+    s_xr.nextScreen3d = vr.stereo && mode == kModeScreen;
+    s_xr.stereo = (s_xr.frameScreen3d || s_xr.frameImmersive) && s_xr.pictureFbo[1];
     // a bigger world looks nearer to the eyes: less separation
-    stereoConfigure((vr.stereo || imm) && s_xr.pictureFbo[1], s_xr.ipd / vr.width / vr.worldScale, vr.depth, vr.far);
+    stereoConfigure((s_xr.nextScreen3d || imm) && s_xr.pictureFbo[1], s_xr.ipd / vr.width / vr.worldScale, vr.depth, vr.far);
     // the next frame's eyes' depth, for the reprojection (the diorama's only)
     eyeDepthRequest(imm && s_xr.pictureFbo[1] && vr.reproj > 0, kDepthEyeW, kDepthEyeH, 0.05f, 2000.0f,
                     reproj::kDepthRef);
