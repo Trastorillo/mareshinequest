@@ -286,14 +286,16 @@ vec2 gridG(ivec2 v, float ringOver, bool ring) {
 // The motion between game frames (motion): the point in the drawn eye's space taken to the space (u_src), moved
 // on as the world moved over the last game frame (u_moveW: the fraction of it since the frame was first shown), or,
 // near Mario (within u_mario.w of his middle, fading over its outer 40%), as he moved (u_marioMove); then to the
-// eye's clip space now (u_clip). Without motion u_moveW is the identity and u_mario.w 0.
+// eye's clip space now (u_clip). Without motion u_moveW is the identity and u_mario.w 0. pinned: a texel of the
+// window's frame (outside its mask, taken on its plane), which stays put.
 #define WQR_MOTION_GLSL                                                                                                R"(
 uniform mat4 u_src;
 uniform mat4 u_moveW;
 uniform vec4 u_mario;
 uniform vec3 u_marioMove;
-vec4 moved(vec4 p) {
+vec4 moved(vec4 p, bool pinned) {
     vec4 l = u_src * p;
+    if (pinned) return u_clip * l;  // the window's frame (its texels put on its plane): it stays where it is
     vec4 w = u_moveW * l;
     if (u_mario.w > 0.0 && l.w > 0.0) {
         float d = length(l.xyz / l.w - u_mario.xyz);
@@ -349,13 +351,16 @@ void main() {
     // 1 / distance (metres); 0: nothing drawn, infinitely far (a direction: only turned)
     float inv = fetchInv(gc);
     v_uv = vec2((u_eye + clamp(g.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, gc.y);
+    bool pinned = false;
     if (u_window != 0) {
         // outside the window's mask (alpha 0) behind or on its plane (the world behind the window's frame,
         // hidden; not the pop-out's faded front, which is in front of it): its depth is the far world's, whose
         // parallax would drag the window's edge along. Taken on the plane instead (where the eye sees the frame):
         // 1 / distance = n . (tanX, tanY, -1) / c
-        if (textureLod(u_color, v_uv, 0.0).a < 0.5 && dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0)
+        if (textureLod(u_color, v_uv, 0.0).a < 0.5 && dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0) {
             inv = max(dot(u_winPlane.xyz, dir) / u_winPlane.w, 0.0);
+            pinned = true;
+        }
     }
     // the refinement's cells: 4 x 4 depth samples over the cell this vertex closes (to its lower left); an edge
     // when 1 / distance jumps both by 0.07 / m and by 5% of the nearest (raw depth: the window's plane rule is
@@ -374,7 +379,7 @@ void main() {
             }
         if (hi - lo > 0.07 && hi - lo > 0.05 * hi) v_refineCell = 1;
     }
-    gl_Position = moved(vec4(dir, inv));
+    gl_Position = moved(vec4(dir, inv), pinned);
     v_g = gc;
 }
 )";
@@ -668,9 +673,12 @@ void main() {
     vec3 dir = vec3(mix(u_tan.x, u_tan.y, g.x), mix(u_tan.z, u_tan.w, g.y), -1.0);
     float inv = fetchInv(gc);
     v_uv = vec2((u_eye + clamp(g.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, gc.y);
+    bool pinned = false;
     if (u_window != 0) {
-        if (textureLod(u_color, v_uv, 0.0).a < 0.5 && dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0)
+        if (textureLod(u_color, v_uv, 0.0).a < 0.5 && dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0) {
             inv = max(dot(u_winPlane.xyz, dir) / u_winPlane.w, 0.0);
+            pinned = true;
+        }
     }
     // the edge cells among the four around the vertex (at the grid's border, the nearest ones)
     float lo = 1e30, hi = 0.0;
@@ -708,7 +716,7 @@ void main() {
     }
     v_bg = touch ? 1.0 : 0.0;
     v_bgG = v_gF * v_bg;
-    gl_Position = moved(vec4(dir, u_pass == 0 ? v_invN : v_invF));
+    gl_Position = moved(vec4(dir, u_pass == 0 ? v_invN : v_invF), pinned);
 }
 )";
 const char* kEdgeFs = R"(#version 300 es
@@ -1370,7 +1378,7 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     // each eye's uniforms, worked out first (the edges' cells need both eyes' before the grid is drawn)
     // the motion between game frames: the fraction of the last game frame's since this one was first shown
     if (g.cap.ok && g.cap.shownAt == 0) g.cap.shownAt = time;
-    bool motion = g.motion && g.moveValid && g.refine == 0 && !g.capWindow;
+    bool motion = g.motion && g.moveValid && g.refine == 0;
     float moveW[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     float marioU[4] = {0, 0, 0, 0}, marioMoveU[3] = {0, 0, 0};
     if (motion) {

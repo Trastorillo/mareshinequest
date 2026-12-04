@@ -2728,7 +2728,7 @@ void xrEndFrame() {
     s.views[0] = s_xr.frameViews[0];
     s.views[1] = s_xr.frameViews[1];
     // (vrFrame took them at this frame's display copy; the place is the one its eyes were given in)
-    s.motionOk = s.hasDepth && !win && vrDrawnMotion(s.stageFromWorld, s.marioStage);
+    s.motionOk = s.hasDepth && vrDrawnMotion(s.stageFromWorld, s.marioStage);
     s.place = s_xr.frameWindowPose;
     s.vr = s_xr.vr;
     s.ready = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
