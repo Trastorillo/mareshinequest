@@ -712,6 +712,9 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
                              s_decodeBuf.data());
             }
             if (l > 0) mipDiff += mipLevelDiff(s_prevLevelBuf.data(), pw, ph, s_decodeBuf.data(), lw, lh, i8 ? 1 : 4);
+            if (l > 0 && !i8 && hiresDumpDir())  // the smaller levels too, to see them (_mip<n>, as packs name them)
+                hiresDump(hiresName(ptr, fmt, w, h, mipmapped, tlut, tlutBytes, false) + "_mip" + std::to_string(l),
+                          s_decodeBuf.data(), lw, lh);
             if (levels > 1) s_prevLevelBuf.swap(s_decodeBuf);
             pw = lw;
             ph = lh;
@@ -725,6 +728,9 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
             return v && !strcmp(v, "0");
         }();
         e.arbitraryMips = !s_arbOff && levels > 1 && mipDiff / float(levels - 1) > kArbitraryMipThreshold;
+        if (levels > 1 && hiresDumpDir())
+            logmsg("texture %s: %u levels, mip difference %.1f%s", hiresName(ptr, fmt, w, h, mipmapped, tlut, tlutBytes,
+                   false).c_str(), levels, double(mipDiff / float(levels - 1)), e.arbitraryMips ? " (effect)" : "");
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(levels - 1));
     }
