@@ -43,16 +43,16 @@ struct Item {
 
 #define OPTS(o) o, (int)(sizeof(o) / sizeof(o[0]))
 const Option kMode[] = {{"ventana", "Ventana"}, {"maqueta", "Maqueta"}, {"inmersivo", "Inmersivo"}};
-const Option kRefresh[] = {{"72", "72 Hz"}, {"80", "80 Hz"}, {"90", "90 Hz"}, {"120", "120 Hz"}};
+const Option kRefresh[] = {{"72", "72 Hz"}, {"80", "80 Hz"}, {"90", "90 Hz (recomendado)"}, {"120", "120 Hz"}};
 const Option kShape[] = {{"sphere", "Burbuja"}, {"box", "Caja"}};
 
 const Item kGeneral[] = {
     {"MODE", "Modo", "Ventana al mundo, maqueta en la mesa o el mundo a tu alrededor", kStepper, OPTS(kMode)},
     {"SMS_VR_PASSTHROUGH", "Passthrough (tu habitación)", "Apagado: negro alrededor de la ventana", kSwitch},
-    {"SMS_VR_REFRESH", "Frecuencia de las gafas", "Más Hz: más suave, más batería", kStepper, OPTS(kRefresh)},
+    {"SMS_VR_REFRESH", "Frecuencia de las gafas", "90 o 120: cada imagen del juego dura lo mismo (72 y 80 dan tirones)", kStepper, OPTS(kRefresh)},
     {"SMS_VR_REPROJECTION", "Reproyección", "Cada imagen de las gafas, para donde están tus ojos", kSwitch},
     {"SMS_VR_CPU_BOOST", "CPU al máximo", "Más fluido donde manda la CPU; gasta más", kSwitch},
-    {"SMS_VR_SUPER_RES", "Super Resolution", "Las gafas enfocan la imagen (ventana, maqueta, inmersivo)", kSwitch},
+    {"SMS_VR_SUPER_RES", "Super Resolution", "Las gafas enfocan la imagen (maqueta e inmersivo)", kSwitch},
 };
 const Item kWindow[] = {
     {"SMS_VR_RES_WINDOW", "Resolución máxima", "La resolución dinámica baja de aquí si hace falta", kRes},

@@ -74,7 +74,11 @@ struct VrSettings {
     float depth = 1.75f, far = 0.95f;  // GalaxyQuest's stereo_depth and stereo_far
     int refresh = 90;                  // Hz, the closest the headset has: 3 per frame of the game's 30 fps
     bool cpuBoost = false;             // XR_EXT_performance_settings' CPU boost; off leaves the level alone
-    bool superRes = true;              // Meta Quest Super Resolution on the VR modes' eye layer
+    bool superRes = true;              // Meta Quest Super Resolution on the eye layer (tabletop and immersive)
+    // each eye's image: the headset's recommended size times this (at least 1920 wide for the screen mode); fixed
+    // once the swapchain is made. 1.0 as GalaxyQuest: Super Resolution sharpens it, the game's own resolution
+    // (SMS_VR_RES_*, dynamic) does the rest
+    float eyeScale = 1.0f;
     bool passthrough = false;          // the room around the screen instead of black
     // immersive VR: the diorama (gx_vr.h) instead of the screen
     bool immersive = false;
@@ -146,6 +150,7 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_BUBBLE_SIZE")) vr.bubbleSize = clampf(f / 100.0f, 0.3f, 4.0f);  // cm
     else if (!strcmp(key, "SMS_VR_CPU_BOOST")) vr.cpuBoost = on;
     else if (!strcmp(key, "SMS_VR_SUPER_RES")) vr.superRes = on;
+    else if (!strcmp(key, "SMS_VR_EYE_SCALE")) vr.eyeScale = clampf(f, 0.75f, 1.5f);
     else if (!strcmp(key, "SMS_VR_REPROJECTION")) vr.reproj = on ? std::max(0, std::min(2, atoi(v) ? atoi(v) : 1)) : 0;
     else if (!strcmp(key, "SMS_VR_REPROJECTION_REFINE")) vr.reprojRefine = std::max(0, std::min(3, atoi(v)));
     else if (!strcmp(key, "SMS_VR_REPROJECTION_EDGES")) vr.reprojEdges = std::max(0, std::min(2, atoi(v)));
@@ -195,7 +200,7 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_DIORAMA_HEIGHT", "SMS_VR_DIORAMA_FOV", "SMS_VR_TABLE",
                                     "SMS_VR_TABLE_WIDTH", "SMS_VR_TABLE_DEPTH", "SMS_VR_TABLE_SPAN",
                                     "SMS_VR_TABLE_DISTANCE", "SMS_VR_TABLE_HEIGHT", "SMS_VR_TABLE_SHAPE",
-                                    "SMS_VR_BUBBLE_SIZE", "SMS_VR_CPU_BOOST", "SMS_VR_SUPER_RES", "SMS_VR_REPROJECTION",
+                                    "SMS_VR_BUBBLE_SIZE", "SMS_VR_CPU_BOOST", "SMS_VR_SUPER_RES", "SMS_VR_EYE_SCALE", "SMS_VR_REPROJECTION",
                                     "SMS_VR_REPROJECTION_REFINE", "SMS_VR_REPROJECTION_EDGES",
                                     "SMS_VR_REPROJECTION_GRID", "SMS_VR_WINDOW", "SMS_VR_WINDOW_WIDTH",
                                     "SMS_VR_WINDOW_X", "SMS_VR_WINDOW_Y", "SMS_VR_WINDOW_DISTANCE",
@@ -239,6 +244,14 @@ struct Xr {
     // XR_EXT_performance_settings: whether the CPU is boosted now
     bool hasPerfSettings = false, cpuBoosted = false;
     bool hasLayerSettings = false;  // XR_FB_composition_layer_settings (Super Resolution)
+    bool perfRequested = false;     // the CPU and GPU levels asked for once (setCpuBoost)
+    // XR_META_recommended_layer_resolution: asked each frame of the eye layer, as GalaxyQuest does; asking tells
+    // the runtime the app scales its resolution, which opens the Quest 3's top GPU level. Logged every 10 s.
+    bool hasRecommendedRes = false;
+    PFN_xrGetRecommendedLayerResolutionMETA getRecommendedRes = nullptr;
+    uint32_t recBaseW = 0;
+    int recMinW = 0, recMaxW = 0, recValid = 0, recSamples = 0;
+    XrTime recLogAt = 0;
     // passthrough (XR_FB_passthrough): made the first time it is turned on
     bool hasPassthrough = false, passthroughRunning = false;
     XrPassthroughFB passthrough = XR_NULL_HANDLE;
@@ -477,6 +490,7 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     if (!strcmp(key, "SMS_VR_REPROJECTION")) return std::to_string(vr.reproj);
     if (!strcmp(key, "SMS_VR_CPU_BOOST")) return vr.cpuBoost ? "1" : "0";
     if (!strcmp(key, "SMS_VR_SUPER_RES")) return vr.superRes ? "1" : "0";
+    if (!strcmp(key, "SMS_VR_EYE_SCALE")) return num(vr.eyeScale);
     if (!strcmp(key, "SMS_VR_IMMERSIVE")) return vr.immersive ? "1" : "0";
     if (!strcmp(key, "SMS_VR_TABLE")) return vr.table ? "1" : "0";
     if (!strcmp(key, "SMS_VR_WINDOW")) return vr.window ? "1" : "0";
@@ -806,6 +820,8 @@ bool initInstance() {
     if (s_xr.hasPerfSettings) enable.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
     s_xr.hasLayerSettings = hasExtension(exts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
     if (s_xr.hasLayerSettings) enable.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+    s_xr.hasRecommendedRes = hasExtension(exts, XR_META_RECOMMENDED_LAYER_RESOLUTION_EXTENSION_NAME);
+    if (s_xr.hasRecommendedRes) enable.push_back(XR_META_RECOMMENDED_LAYER_RESOLUTION_EXTENSION_NAME);
 
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM = vm;
@@ -819,6 +835,11 @@ bool initInstance() {
     ci.enabledExtensionCount = uint32_t(enable.size());
     ci.enabledExtensionNames = enable.data();
     if (!ok(xrCreateInstance(&ci, &s_xr.instance), "xrCreateInstance")) return false;
+    if (s_xr.hasRecommendedRes)
+        xrGetInstanceProcAddr(s_xr.instance, "xrGetRecommendedLayerResolutionMETA",
+                              (PFN_xrVoidFunction*)&s_xr.getRecommendedRes);
+    logmsg("OpenXR: Super Resolution %d, recommended layer resolution %d", s_xr.hasLayerSettings,
+           s_xr.getRecommendedRes != nullptr);
 
     XrSystemGetInfo sys{XR_TYPE_SYSTEM_GET_INFO};
     sys.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -958,8 +979,9 @@ bool initSession() {
         if (XR_SUCCEEDED(xrEnumerateViewConfigurationViews(s_xr.instance, s_xr.system,
                                                            XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &nv, vc)) &&
             nv >= 1 && vc[0].recommendedImageRectWidth > 0) {
-            int w = int(lroundf(float(vc[0].recommendedImageRectWidth) * 1.25f)) & ~1;
-            int h = int(lroundf(float(vc[0].recommendedImageRectHeight) * 1.25f)) & ~1;
+            const float k = s_xr.vr.eyeScale;
+            int w = int(lroundf(float(vc[0].recommendedImageRectWidth) * k)) & ~1;
+            int h = int(lroundf(float(vc[0].recommendedImageRectHeight) * k)) & ~1;
             w = std::max(w, kScreenW);
             h = std::max(h, kScreenW * 9 / 16);
             if (vc[0].maxImageRectWidth) w = std::min(w, int(vc[0].maxImageRectWidth));
@@ -969,8 +991,9 @@ bool initSession() {
             s_scrW = w;
             s_scrH = std::min(h, w * 9 / 16) & ~1;
             s_scrY = (h - s_scrH) / 2;
-            logmsg("OpenXR: eye images %dx%d (recommended %ux%u), the screen's part %dx%d", w, h,
-                   vc[0].recommendedImageRectWidth, vc[0].recommendedImageRectHeight, s_scrW, s_scrH);
+            logmsg("OpenXR: eye images %dx%d (recommended %ux%u times %.2f), the screen's part %dx%d", w, h,
+                   vc[0].recommendedImageRectWidth, vc[0].recommendedImageRectHeight, k, s_scrW, s_scrH);
+            s_xr.recBaseW = vc[0].recommendedImageRectWidth;
         }
     }
     uint32_t fmtCount = 0;
@@ -1035,8 +1058,21 @@ void setRefreshRate() {
 // for a game held back by the CPU sending draws. Off asks for nothing (the
 // system's own level) unless it was boosted: then back to sustained high, as
 // the extension has no way back to the system's default.
+// The first time, the CPU and the GPU are asked for sustained high, as GalaxyQuest does: left alone, the system kept
+// them as low as their use allows, and the frames waited on the clocks.
 void setCpuBoost() {
-    if (!s_xr.hasPerfSettings || s_xr.tvr.cpuBoost == s_xr.cpuBoosted) return;
+    if (!s_xr.hasPerfSettings) return;
+    if (!s_xr.perfRequested) {
+        s_xr.perfRequested = true;
+        PFN_xrPerfSettingsSetPerformanceLevelEXT set = nullptr;
+        xrGetInstanceProcAddr(s_xr.instance, "xrPerfSettingsSetPerformanceLevelEXT", (PFN_xrVoidFunction*)&set);
+        if (set) {
+            const XrResult c = set(s_xr.session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT);
+            const XrResult g = set(s_xr.session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT);
+            logmsg("OpenXR: CPU and GPU sustained high requested (%d, %d)", int(c), int(g));
+        }
+    }
+    if (s_xr.tvr.cpuBoost == s_xr.cpuBoosted) return;
     PFN_xrPerfSettingsSetPerformanceLevelEXT setLevel = nullptr;
     xrGetInstanceProcAddr(s_xr.instance, "xrPerfSettingsSetPerformanceLevelEXT", (PFN_xrVoidFunction*)&setLevel);
     if (!setLevel) return;
@@ -2242,11 +2278,35 @@ void threadFrame() {
             proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         proj.viewCount = 2;
         proj.views = projViews;
-        // Meta Quest Super Resolution: the compositor's upscaling and sharpening of the eye images
+        // Meta Quest Super Resolution: the compositor's upscaling and sharpening of the eye images, on the tabletop
+        // and the immersive world (as GalaxyQuest, only where the eye layer holds the level: around the window it
+        // is the room, and the filter would cost the compositor its time for little)
         static XrCompositionLayerSettingsFB superRes{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
-        if (x.hasLayerSettings && vr.superRes) {
+        if (x.hasLayerSettings && vr.superRes && !cur->window) {
             superRes.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
             proj.next = &superRes;
+        }
+        // Meta's recommended resolution for the eye layer, asked each frame (it opens the top GPU level), logged
+        if (x.getRecommendedRes) {
+            XrRecommendedLayerResolutionGetInfoMETA ri{XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_GET_INFO_META};
+            ri.layer = (const XrCompositionLayerBaseHeader*)&proj;
+            ri.predictedDisplayTime = x.frame.predictedDisplayTime;
+            XrRecommendedLayerResolutionMETA rr{XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_META};
+            if (XR_SUCCEEDED(x.getRecommendedRes(x.session, &ri, &rr)) && rr.isValid) {
+                const int w = int(rr.recommendedImageDimensions.width);
+                x.recMinW = x.recValid ? std::min(w, x.recMinW) : w;
+                x.recMaxW = x.recValid ? std::max(w, x.recMaxW) : w;
+                x.recValid++;
+            }
+            x.recSamples++;
+            if (x.frame.predictedDisplayTime - x.recLogAt > 10000000000ll) {
+                if (x.recLogAt && x.recBaseW)
+                    logmsg("OpenXR: the runtime recommends eye widths %d-%d (%.2f-%.2f of the headset's; %d of %d "
+                           "frames)", x.recMinW, x.recMaxW, float(x.recMinW) / float(x.recBaseW),
+                           float(x.recMaxW) / float(x.recBaseW), x.recValid, x.recSamples);
+                x.recLogAt = x.frame.predictedDisplayTime;
+                x.recValid = x.recSamples = 0;
+            }
         }
         if (cur->window) {  // the frame first: what comes out of the window is drawn over it
             const int bars = frameLayers(winPose, 2.0f * winHalf[0], 2.0f * winHalf[1], &extra[extraCount]);
@@ -2288,6 +2348,14 @@ void threadFrame() {
         quad.pose.orientation = {sinf(tilt / 2), 0.0f, 0.0f, cosf(tilt / 2)};
         quad.pose.position = {0.0f, vr.height + vr.distance * sinf(tilt), -vr.distance * cosf(tilt)};
         quad.size = {vr.width, vr.width * float(s_scrH) / float(s_scrW)};
+        // Meta's supersampling filter, as GalaxyQuest's screen: against the flicker of more texels than the
+        // display has pixels for the screen
+        static XrCompositionLayerSettingsFB screenSs[2] = {{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB},
+                                                           {XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB}};
+        if (x.hasLayerSettings) {
+            screenSs[eye].layerFlags = XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB;
+            quad.next = &screenSs[eye];
+        }
         layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&quad;
     }
     const int panelFirst = extraCount;
