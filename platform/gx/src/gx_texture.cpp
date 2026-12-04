@@ -719,7 +719,12 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
             lw = lw > 1 ? lw / 2 : 1;
             lh = lh > 1 ? lh / 2 : 1;
         }
-        e.arbitraryMips = levels > 1 && mipDiff / float(levels - 1) > kArbitraryMipThreshold;
+        // SMS_ARBITRARY_MIPS=0: none counted as an effect (to compare)
+        static const bool s_arbOff = [] {
+            const char* v = getenv("SMS_ARBITRARY_MIPS");
+            return v && !strcmp(v, "0");
+        }();
+        e.arbitraryMips = !s_arbOff && levels > 1 && mipDiff / float(levels - 1) > kArbitraryMipThreshold;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(levels - 1));
     }
