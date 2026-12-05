@@ -1,7 +1,7 @@
-Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get their depth back; diagnosis log of each fence (made, performs, flags).
+Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get their depth back; diagnosis log of each fence (made, performs, flags, matrices).
 --- a/src/MoveBG/MapObjBase.cpp
 +++ b/src/MoveBG/MapObjBase.cpp
-@@ -518,8 +518,48 @@
+@@ -518,8 +518,61 @@
  	}
  }
  
@@ -21,7 +21,7 @@ Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get
 +	// Mareshine (Quest), diagnosis: each fence (actor type 0x40000069), at its
 +	// first perform and then about every 10 s of performs: the cues, the flags,
 +	// the model's state
-+	if (mMapObjData && mMapObjData->unk4 == 0x40000069) {
++	if (mMapObjData && (mMapObjData->unk4 == 0x40000069 || mMapObjData->unk4 == 0x4000006A)) {
 +		static const void* s_who[128];
 +		static unsigned s_count[128];
 +		static u32 s_cues[128];
@@ -37,13 +37,26 @@ Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get
 +		}
 +		if (k < 128) {
 +			s_cues[k] |= cue;
-+			if ((s_count[k]++ % 1500) == 0)
++			if ((s_count[k]++ % 1500) == 0) {
 +				port_log("[fence] #%d %s performs %u cue %08x (all %08x) live %08x mapobj %08x mactor %p shown %d "
-+				         "pos %.0f %.0f %.0f\n",
++				         "pos %.0f %.0f %.0f scale %.3f %.3f %.3f\n",
 +				         k, unkF4 ? unkF4 : "?", s_count[k], (unsigned)cue, (unsigned)s_cues[k],
 +				         (unsigned)mLiveFlag, (unsigned)unkF8, (void*)mMActor,
 +				         mMActor ? (int)getModel()->getShapePacket(0)->isVisible() : -1, mPosition.x,
-+				         mPosition.y, mPosition.z);
++				         mPosition.y, mPosition.z, mScaling.x, mScaling.y, mScaling.z);
++				if (mMActor) {
++					J3DModel* m = getModel();
++					MtxPtr a = m->getAnmMtx(0);
++					MtxPtr d = m->getDrawMtx(0);
++					port_log("[fence]    anm %.3f %.3f %.3f %.0f | %.3f %.3f %.3f %.0f | %.5f %.5f %.5f %.0f\n",
++					         a[0][0], a[0][1], a[0][2], a[0][3], a[1][0], a[1][1], a[1][2], a[1][3], a[2][0], a[2][1],
++					         a[2][2], a[2][3]);
++					port_log("[fence]    draw %.3f %.3f %.3f %.0f | %.3f %.3f %.3f %.0f | %.5f %.5f %.5f %.0f joints %u shapes %u\n",
++					         d[0][0], d[0][1], d[0][2], d[0][3], d[1][0], d[1][1], d[1][2], d[1][3], d[2][0], d[2][1],
++					         d[2][2], d[2][3], (unsigned)m->getModelData()->getJointNum(),
++					         (unsigned)m->getModelData()->getShapeNum());
++				}
++			}
 +		}
 +	}
 +#endif
