@@ -1,32 +1,66 @@
-Reason: port (Mareshine Quest), diagnosis: logs the fences' performs (cues, live and map object flags, model shown) to find why Ricco Harbor's fences are not drawn.
+Reason: port (Mareshine Quest), diagnosis: logs each fence as it is made and its performs (cues, live and map object flags, model shown) to find why Ricco Harbor's fences are not drawn.
 --- a/src/MoveBG/MapObjBase.cpp
 +++ b/src/MoveBG/MapObjBase.cpp
-@@ -518,8 +518,28 @@
+@@ -518,8 +518,48 @@
  	}
  }
  
 +#ifdef TARGET_PC
 +extern "C" void port_log(const char* fmt, ...);
++void port_fence_log(const void* who, const char* name, unsigned flags, const void* mactor, float x, float y,
++                    float z)
++{
++	port_log("[fence] made %p %s mapobj %08x mactor %p pos %.0f %.0f %.0f\n", who, name ? name : "?", flags,
++	         mactor, x, y, z);
++}
 +#endif
 +
  void TMapObjBase::perform(u32 cue, JDrama::TGraphics* graphics)
  {
 +#ifdef TARGET_PC
-+	// Mareshine (Quest), diagnosis: the fences (actor type 0x40000069), every
-+	// so many performs: the cues, the flags, the model's state
++	// Mareshine (Quest), diagnosis: each fence (actor type 0x40000069), at its
++	// first perform and then about every 10 s of performs: the cues, the flags,
++	// the model's state
 +	if (mMapObjData && mMapObjData->unk4 == 0x40000069) {
-+		static unsigned s_n = 0;
-+		static u32 s_cues = 0;
-+		s_cues |= cue;
-+		if ((++s_n % 3000) == 1)
-+			port_log("[fence] %s perform #%u cue %08x (all %08x) live %08x mapobj %08x mactor %p shown %d "
-+			         "pos %.0f %.0f %.0f\n",
-+			         unkF4 ? unkF4 : "?", s_n, (unsigned)cue, (unsigned)s_cues, (unsigned)mLiveFlag,
-+			         (unsigned)unkF8, (void*)mMActor,
-+			         mMActor ? (int)getModel()->getShapePacket(0)->isVisible() : -1, mPosition.x,
-+			         mPosition.y, mPosition.z);
++		static const void* s_who[128];
++		static unsigned s_count[128];
++		static u32 s_cues[128];
++		static int s_n = 0;
++		int k = 0;
++		while (k < s_n && s_who[k] != this)
++			++k;
++		if (k == s_n && s_n < 128) {
++			s_who[s_n] = this;
++			s_count[s_n] = 0;
++			s_cues[s_n] = 0;
++			++s_n;
++		}
++		if (k < 128) {
++			s_cues[k] |= cue;
++			if ((s_count[k]++ % 1500) == 0)
++				port_log("[fence] #%d %s performs %u cue %08x (all %08x) live %08x mapobj %08x mactor %p shown %d "
++				         "pos %.0f %.0f %.0f\n",
++				         k, unkF4 ? unkF4 : "?", s_count[k], (unsigned)cue, (unsigned)s_cues[k],
++				         (unsigned)mLiveFlag, (unsigned)unkF8, (void*)mMActor,
++				         mMActor ? (int)getModel()->getShapePacket(0)->isVisible() : -1, mPosition.x,
++				         mPosition.y, mPosition.z);
++		}
 +	}
 +#endif
  	if (SMSGetMarDirector()->isTalkModeNow() && !SMSGetMarDirector()->isDemoModeNow()) {
  		if (checkLiveFlag(LIVE_FLAG_DEAD) || isActorType(0x4000003B))
  			return;
+--- a/src/MoveBG/MapObjInit.cpp
++++ b/src/MoveBG/MapObjInit.cpp
+@@ -11188,6 +11188,11 @@
+ 	// climbable fences were invisible, their texture never sampled).
+ 	if (getMapObjData()->unk4 == 0x40000069)
+ 		offMapObjFlag(MAP_OBJ_FLAG_UNK800);
++	// diagnosis: each fence as it is made
++	if (getMapObjData()->unk4 == 0x40000069) {
++		extern void port_fence_log(const void*, const char*, unsigned, const void*, float, float, float);
++		port_fence_log(this, unkF4, (unsigned)unkF8, getMActor(), mPosition.x, mPosition.y, mPosition.z);
++	}
+ #endif
+ 	if (checkMapObjFlag(MAP_OBJ_FLAG_UNK800) && getMActor()) {
+ 		mGroundHeight = gpMap->checkGround(getPosition(), &mGroundPlane);
