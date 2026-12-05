@@ -1,21 +1,19 @@
-Reason: port (Mareshine Quest): the fences of Ricco Harbor (the climbable maze and grille, the revolving ones) are never clipped; the maze, placed at the world's origin, was clipped out in VR and invisible even with Mario hanging on it.
+Reason: port (Mareshine Quest): Ricco Harbor's climbable fence maze and grille are never clipped; the maze, placed at the world's origin, was clipped out in VR and invisible even with Mario hanging on it.
 --- a/src/MoveBG/MapObjManager.cpp
 +++ b/src/MoveBG/MapObjManager.cpp
-@@ -552,6 +552,21 @@
+@@ -552,6 +552,19 @@
  			clipFar = GXPC_AdaptiveDrawDistance(clipFar);
  #endif
  		clipActorsAux(param_1, clipFar, unk3C);
 +#ifdef TARGET_PC
-+		// Mareshine (Quest): the fences (riccoFenceMaze, riccoGrille, and the
-+		// revolving frames and panels) are never clipped. A clipped fence
-+		// hides its shape packets and skips viewCalc; Ricco Harbor's big
-+		// climbable maze stands at the world's origin, so its clip sphere was
-+		// out of the headset's view and it vanished even with Mario on it.
++		// Mareshine (Quest): Ricco Harbor's climbable fence maze and grille
++		// (riccoFenceMaze, riccoGrille) are never clipped. A clipped object
++		// hides its shape packets and skips viewCalc; the maze stands at the
++		// world's origin, so its clip sphere was out of the headset's view
++		// and it vanished even with Mario hanging on it.
 +		for (int i = 0; i < mObjNum; ++i) {
 +			TLiveActor* actor = getObj(i);
-+			if (actor->isActorType(0x40000069)
-+			    || actor->isActorType(0x4000006A)
-+			    || actor->isActorType(0x400000C4)
++			if (actor->isActorType(0x400000C4)
 +			    || actor->isActorType(0x400000AB))
 +				actor->offLiveFlag(LIVE_FLAG_CLIPPED_OUT);
 +		}
