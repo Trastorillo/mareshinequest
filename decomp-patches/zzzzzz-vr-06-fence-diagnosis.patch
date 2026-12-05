@@ -1,4 +1,4 @@
-Reason: port (Mareshine Quest), diagnosis: logs each fence as it is made and its performs (cues, live and map object flags, model shown) to find why Ricco Harbor's fences are not drawn.
+Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get their depth back; diagnosis log of each fence (made, performs, flags).
 --- a/src/MoveBG/MapObjBase.cpp
 +++ b/src/MoveBG/MapObjBase.cpp
 @@ -518,8 +518,48 @@
@@ -52,10 +52,24 @@ Reason: port (Mareshine Quest), diagnosis: logs each fence as it is made and its
  			return;
 --- a/src/MoveBG/MapObjInit.cpp
 +++ b/src/MoveBG/MapObjInit.cpp
-@@ -11188,6 +11188,11 @@
+@@ -11188,6 +11188,25 @@
  	// climbable fences were invisible, their texture never sampled).
  	if (getMapObjData()->unk4 == 0x40000069)
  		offMapObjFlag(MAP_OBJ_FLAG_UNK800);
++	// Mareshine (Quest): the revolving fences' frames (fence_revolve_outer.bmd)
++	// have a joint flattened to 1e-5 deep; the port drew them, but nothing of
++	// them was seen. Give the flattened joints their depth back.
++	if (getMapObjData()->unk4 == 0x40000069 && getMActor() && getModel()) {
++		J3DModelData* md = getModel()->getModelData();
++		for (u16 j = 0; md && j < md->getJointNum(); ++j) {
++			Vec& sc = md->getJointNodePointer(j)->getTransformInfo().mScale;
++			if (sc.z > -0.001f && sc.z < 0.001f) {
++				extern void port_fence_log(const void*, const char*, unsigned, const void*, float, float, float);
++				port_fence_log(this, "unflattened joint", (unsigned)j, md, sc.x, sc.y, sc.z);
++				sc.z = 1.0f;
++			}
++		}
++	}
 +	// diagnosis: each fence as it is made
 +	if (getMapObjData()->unk4 == 0x40000069) {
 +		extern void port_fence_log(const void*, const char*, unsigned, const void*, float, float, float);
