@@ -1,4 +1,4 @@
-Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get their depth back; diagnosis log of each fence (made, performs, flags, matrices).
+Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get their depth back; diagnosis log of each fence (made, performs, flags, matrices) and a magenta highlight of the frames.
 --- a/src/MoveBG/MapObjBase.cpp
 +++ b/src/MoveBG/MapObjBase.cpp
 @@ -518,8 +518,61 @@
@@ -65,7 +65,17 @@ Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get
  			return;
 --- a/src/MoveBG/MapObjInit.cpp
 +++ b/src/MoveBG/MapObjInit.cpp
-@@ -11188,6 +11188,25 @@
+@@ -11177,6 +11177,9 @@
+ 	}
+ }
+ 
++#ifdef TARGET_PC
++extern "C" void GXPC_DebugHighlight(const void* posArray);
++#endif
+ void TMapObjBase::initModelData()
+ {
+ 	makeMActors();
+@@ -11188,6 +11191,26 @@
  	// climbable fences were invisible, their texture never sampled).
  	if (getMapObjData()->unk4 == 0x40000069)
  		offMapObjFlag(MAP_OBJ_FLAG_UNK800);
@@ -82,6 +92,7 @@ Reason: port (Mareshine Quest): the revolving fences' flattened frame joints get
 +				sc.z = 1.0f;
 +			}
 +		}
++		GXPC_DebugHighlight(md->getVtxPosArray());
 +	}
 +	// diagnosis: each fence as it is made
 +	if (getMapObjData()->unk4 == 0x40000069) {

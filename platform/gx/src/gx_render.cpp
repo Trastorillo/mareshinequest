@@ -1392,9 +1392,31 @@ void onStateChange() {
     if (s_bidx.size) flushBatch();
 }
 
+// Debug highlight (decomp-patches/zzzzzz-vr-06): the draws of models whose
+// position array the game names are painted magenta over everything.
+static const void* s_hlArrays[64];
+static int s_hlN = 0;
+static bool s_bhl = false;
+static unsigned s_hlDraws = 0, s_hlVr[5];
+extern "C" void GXPC_DebugHighlight(const void* posArray) {
+    for (int i = 0; i < s_hlN; i++)
+        if (s_hlArrays[i] == posArray) return;
+    if (s_hlN < 64) s_hlArrays[s_hlN++] = posArray;
+    logmsg("[fence] highlight %p (%d)\n", posArray, s_hlN);
+}
+static bool hlCurrent() {
+    if (!s_hlN) return false;
+    const void* p = g.arrayBase[0];
+    for (int i = 0; i < s_hlN; i++)
+        if (s_hlArrays[i] == p) return true;
+    return false;
+}
+
 uint8_t* primitiveBegin(uint8_t op, uint32_t n, uint32_t fmt, uint32_t stride) {
     PrimClass cls = op >= 0xB8 ? PRIM_POINTS : op >= 0xA8 ? PRIM_LINES : PRIM_TRIS;
-    if (s_bcount && (cls != s_bclass || fmt != s_bfmt)) flushBatch();
+    const bool hl = hlCurrent();
+    if (s_bcount && (cls != s_bclass || fmt != s_bfmt || hl != s_bhl)) flushBatch();
+    s_bhl = hl;
     s_bclass = cls;
     s_bfmt = fmt;
     s_bstride = stride;
@@ -2467,6 +2489,19 @@ void flushBatch() {
         if (sp->immId) setImmUniform(sp, -1);
         setImmTexUniform(sp, false);
     }
+    if (s_bhl) {
+        s_hlVr[int(vr) < 5 ? int(vr) : 0]++;
+        if (++s_hlDraws % 600 == 1)
+            logmsg("[fence] highlighted draws %u: none %u world %u hud %u eyes %u skip %u\n", s_hlDraws, s_hlVr[0],
+                   s_hlVr[1], s_hlVr[2], s_hlVr[3], s_hlVr[4]);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ZERO, GL_ONE, GL_ZERO);
+        glBlendColor(1.0f, 0.0f, 1.0f, 1.0f);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
     if (vr == VR_HUD) {  // once, into the HUD target
         drawToHud(mode, iOff, vOff);
     } else if (vr != VR_SKIP) {
@@ -2499,6 +2534,7 @@ void flushBatch() {
         for (int m = 0; m < 8; m++)
             if (copies & (1u << m)) bindTextureMap(m, &texW[m], &texH[m]);
     }
+    if (s_bhl) glcInvalidate();  // the highlight's state: set again by the next batch
     probeStep(4, probeClock);
     if (g_gxStats && ++s_probeCount == 512) {
         logmsg("[gx-probe] 512 flushes avg ms: shader+state %.3f, textures %.3f, uniforms %.3f, "
