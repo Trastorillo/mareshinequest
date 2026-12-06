@@ -914,9 +914,9 @@ public class SettingsActivity extends AppActivity {
             "How sharp the game is drawn. 2× is about Full HD (1080p). Higher looks sharper but needs a faster "
                 + "device.",
             Settings.def("render_scale", "1.5"),
-            new String[] {"0.5", "0.75", "1.0", "1.5", "2.0", "2.25", "2.5", "3.0", "4.0"},
+            new String[] {"0.5", "0.75", "1.0", "1.5", "2.0", "2.25", "2.5", "2.75", "3.0", "4.0"},
             new String[] {"0.5× (264p)", "0.75× (396p)", "1× (528p, GameCube)", "1.5× (792p, ~720p)",
-                "2× (1056p, ~1080p)", "2.25× (1188p)", "2.5× (1320p)", "3× (1584p)", "4× (2112p, ~4K)"}));
+                "2× (1056p, ~1080p)", "2.25× (1188p)", "2.5× (1320p)", "2.75× (1452p)", "3× (1584p)", "4× (2112p, ~4K)"}));
         add(new Choice("frame_rate", "Frame rate",
             "30 FPS is the game's own. 60 FPS is smoother in levels but needs a fast device; 120 FPS also needs "
                 + "a 120 Hz screen. The game runs at the same speed either way; menus and videos stay at 30.",
