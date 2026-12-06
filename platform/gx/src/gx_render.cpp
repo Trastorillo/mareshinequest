@@ -2367,6 +2367,134 @@ unsigned vrHudTexture(int* w, int* h) {
     return s_hudPic;
 }
 
+
+// SMS_GX_GPU_PROFILE=1: the GPU time of each kind of draw (its program, its
+// textures, its blending), and of the EFB copies, measured with timer queries
+// and logged every 10 s of display frames, the most costly first: to find
+// what costs the most (the water, for one).
+#ifndef GL_TIME_ELAPSED_EXT
+#define GL_TIME_ELAPSED_EXT 0x88BF
+#endif
+#ifndef GL_GPU_DISJOINT_EXT
+#define GL_GPU_DISJOINT_EXT 0x8FBB
+#endif
+namespace {
+struct ProfKind {
+    uint64_t ns = 0;
+    uint32_t draws = 0, verts = 0;
+    char what[320];
+};
+struct ProfQuery {
+    GLuint q;
+    uint64_t key;
+    uint32_t frame;
+};
+bool s_profOn = false, s_profInit = false, s_profActive = false;
+std::unordered_map<uint64_t, ProfKind> s_profKinds;
+std::vector<ProfQuery> s_profPending;
+std::vector<GLuint> s_profFree;
+uint32_t s_profFrame = 0, s_profFrames = 0;
+uint64_t s_profKey = 0;
+
+bool profEnabled() {
+    if (!s_profInit) {
+        s_profInit = true;
+        const char* e = getenv("SMS_GX_GPU_PROFILE");
+        s_profOn = e && atoi(e) > 0;
+        if (s_profOn) logmsg("[gpu-prof] on: GPU time per kind of draw, every 300 display frames");
+    }
+    return s_profOn;
+}
+
+void profBegin(uint64_t key, const char* (*describe)(char*, size_t), uint32_t verts) {
+    if (!profEnabled()) return;
+    GLuint q;
+    if (s_profFree.empty()) {
+        glGenQueries(1, &q);
+    } else {
+        q = s_profFree.back();
+        s_profFree.pop_back();
+    }
+    ProfKind& k = s_profKinds[key];
+    if (!k.draws && !k.ns) describe(k.what, sizeof k.what);
+    k.draws++;
+    k.verts += verts;
+    glBeginQuery(GL_TIME_ELAPSED_EXT, q);
+    s_profPending.push_back({q, key, s_profFrame});
+    s_profActive = true;
+}
+
+void profEnd() {
+    if (!s_profActive) return;
+    glEndQuery(GL_TIME_ELAPSED_EXT);
+    s_profActive = false;
+}
+
+void profFrame() {
+    if (!s_profOn) return;
+    s_profFrame++;
+    GLint disjoint = 0;
+    glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+    size_t keep = 0;
+    for (size_t i = 0; i < s_profPending.size(); i++) {
+        ProfQuery& pq = s_profPending[i];
+        GLuint avail = 0;
+        if (s_profFrame - pq.frame >= 2) glGetQueryObjectuiv(pq.q, GL_QUERY_RESULT_AVAILABLE, &avail);
+        if (!avail) {
+            s_profPending[keep++] = pq;
+            continue;
+        }
+        GLuint ns = 0;
+        glGetQueryObjectuiv(pq.q, GL_QUERY_RESULT, &ns);
+        if (!disjoint) s_profKinds[pq.key].ns += ns;
+        s_profFree.push_back(pq.q);
+    }
+    s_profPending.resize(keep);
+    if (++s_profFrames < 300) return;
+    std::vector<std::pair<uint64_t, const ProfKind*>> v;
+    uint64_t total = 0;
+    for (auto& it : s_profKinds) {
+        v.push_back({it.second.ns, &it.second});
+        total += it.second.ns;
+    }
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    const double f = double(s_profFrames);
+    logmsg("[gpu-prof] %u frames: %.2f ms of GPU a frame in %zu kinds of draw", s_profFrames, double(total) / 1e6 / f,
+           v.size());
+    for (size_t i = 0; i < v.size() && i < 20; i++)
+        logmsg("[gpu-prof]  %5.2f ms %4.1f%% %6.1f draws %7.0f verts | %s", double(v[i].first) / 1e6 / f,
+               total ? 100.0 * double(v[i].first) / double(total) : 0.0, double(v[i].second->draws) / f,
+               double(v[i].second->verts) / f, v[i].second->what);
+    s_profKinds.clear();
+    s_profFrames = 0;
+}
+
+// the batch being drawn, for its kind's line
+uint32_t s_profUsed = 0, s_profCopies = 0;
+int s_profVr = 0;
+const char* describeBatch(char* out, size_t n) {
+    const uint32_t gen = g.bp[BP_GENMODE];
+    int o = snprintf(out, n, "vr %d tev %u ind %u blend %u zmode %X verts-fmt %X tex:", s_profVr, ((gen >> 10) & 15) + 1,
+                     (gen >> 16) & 7, g_glc.blend == 1 ? 1u : 0u, g.bp[BP_ZMODE] & 0x1F, s_bfmt);
+    for (int m = 0; m < 8 && o > 0 && size_t(o) < n; m++) {
+        if (!(s_profUsed & (1u << m))) continue;
+        const uint32_t img0 = g.bp[bpTexReg(BP_TX_IMAGE0, m)];
+        o += snprintf(out + o, n - size_t(o), " %ux%u/f%u%s", (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1,
+                      (img0 >> 20) & 15, (s_profCopies & (1u << m)) ? "[EFB]" : "");
+    }
+    if (s_bcount && o > 0 && size_t(o) < n) {
+        float p[3];
+        memcpy(p, s_bdata.data, 12);  // the position is first
+        snprintf(out + o, n - size_t(o), " | first vertex %.0f %.0f %.0f", p[0], p[1], p[2]);
+    }
+    return out;
+}
+const char* describeCopy(char* out, size_t n) {
+    snprintf(out, n, "EFB copy (to a texture or the display)");
+    return out;
+}
+}  // namespace
+
 void flushBatch() {
     if (!s_bidx.size || !s_ready) {
         s_bidx.size = s_bdata.size = 0;
@@ -2467,6 +2595,18 @@ void flushBatch() {
         if (sp->immId) setImmUniform(sp, -1);
         setImmTexUniform(sp, false);
     }
+    if (s_profOn || !s_profInit) {
+        if (profEnabled()) {
+            s_profUsed = used;
+            s_profCopies = copies;
+            s_profVr = int(vr);
+            uint64_t key = uint64_t(uintptr_t(sp)) * 0x9E3779B97F4A7C15ull ^ uint64_t(vr) << 60;
+            for (int m = 0; m < 8; m++)
+                if (used & (1u << m)) key = key * 31 + uint64_t(uintptr_t(g.texImage[m]));
+            key ^= uint64_t(g_glc.blend == 1) << 59;
+            profBegin(key, describeBatch, s_bcount);
+        }
+    }
     if (vr == VR_HUD) {  // once, into the HUD target
         drawToHud(mode, iOff, vOff);
     } else if (vr != VR_SKIP) {
@@ -2499,6 +2639,7 @@ void flushBatch() {
         for (int m = 0; m < 8; m++)
             if (copies & (1u << m)) bindTextureMap(m, &texW[m], &texH[m]);
     }
+    profEnd();
     probeStep(4, probeClock);
     if (g_gxStats && ++s_probeCount == 512) {
         logmsg("[gx-probe] 512 flushes avg ms: shader+state %.3f, textures %.3f, uniforms %.3f, "
@@ -2935,6 +3076,7 @@ static void copyEfb(uint32_t ctrl) {
         pointsFrameShown();
 #endif
         traceFrameAdvance();
+        profFrame();
         statsFrame();
         s_lastFrameStats = s_stats;
         s_stats.draws = s_stats.vertices = 0;
@@ -2949,7 +3091,9 @@ void executeCopy(uint32_t ctrl) {
     struct Resume { ~Resume() { pixMetricResume(); } } resume;
     const void* dest = g.copyDest;
     bool disp = (ctrl >> 14) & 1;
+    if (profEnabled()) profBegin(1, describeCopy, 0);
     copyEfb(ctrl);
+    profEnd();
     // presenting (the hook) is timed apart from sms_gx: GXPC_GetTimes
     if (disp && g_displayCopyHook) g_displayCopyHook(dest);
 }
