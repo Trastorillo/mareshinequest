@@ -2279,12 +2279,15 @@ static bool vrCameraAttached(float vpScale, float vpCentre) {
     screenExtent(vpScale, vpCentre, &lo, &hi);
     return hi - lo >= 0.9f * float(EFB_W);
 }
+static bool s_vrPartial;  // the last draw classified went to a part of the picture (work for a texture)
 static VrDraw vrClassify(bool samplesCopy) {
+    s_vrPartial = false;
     if (!vrImmersive()) return VR_NONE;
     if (s_hudStereo) return VR_HUD;
     float sx = xff(XFR_VIEWPORT), cx = xff(XFR_VIEWPORT + 3) - 342.0f;
     // not over the whole picture: work for a texture (the goop's map, reflections) or a picture in the picture
     bool partial = fabsf(fabsf(sx) * 2.0f - float(EFB_W)) >= 2.0f || fabsf(cx - float(EFB_W) / 2) >= 2.0f;
+    s_vrPartial = partial;
     if (g.xfReg[XFR_PROJ + 6] & 1) {  // orthographic
         if (samplesCopy || partial || vrBlendReadsScene()) return VR_EYES;
         // 2D tested against the world's depth (the sun's glow and its occlusion checks): the world
@@ -2582,6 +2585,13 @@ void flushBatch() {
             if ((used & (1u << m)) && efbCopyLookup(g.texImage[m], nullptr, nullptr)) copies |= 1u << m;
         vr = vrClassify(copies != 0);
         if (vr == VR_WORLD && vrTable()) tableAlpha();  // the translucent world's alpha for the mask
+        // work for a texture in a corner of the eye's EFB (Gelato Beach's mirrors draw the beach in 256x256 there
+        // first): its alpha would stay where the world leaves no depth and show it, a rectangle fixed to the
+        // head, over the room around the table. Its colour stays, but the mask goes by the alpha there.
+        if (vr == VR_EYES && s_vrPartial && vrTable() && g_glc.cmask[3]) {
+            g_glc.cmask[3] = GL_FALSE;
+            glColorMask(g_glc.cmask[0], g_glc.cmask[1], g_glc.cmask[2], GL_FALSE);
+        }
         if (vr == VR_NONE) {
             stereoShift(st);
         } else {
