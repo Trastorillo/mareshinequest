@@ -18,8 +18,8 @@ Reason: port (Mareshine Quest): in VR, map objects are not capped at 40 m from t
 +		// Mareshine (Quest): in VR the level is seen from the headset, the
 +		// whole of it on the table, not from the game camera behind Mario:
 +		// no 40 m cap measured from that camera (Gelato Beach's mirrors went
-+		// and came as Mario moved), nor in cutscenes, only the manager distance
-+		if (maxClip > 0.0f && clipFar > maxClip && !GXPC_VrCullActive() && !GXPC_InCutscene())
++		// and came as Mario moved), nor in cutscenes: for the terrain objects' managers (their names have chikei, terrain), not trees and items (all of a beach's trees cost 8 ms)
++		if (maxClip > 0.0f && clipFar > maxClip && !((GXPC_VrCullActive() || GXPC_InCutscene()) && getName() && strstr(getName(), "\x92\x6e\x8c\x60")))
 +#else
  		if (maxClip > 0.0f && clipFar > maxClip)
 +#endif
