@@ -2275,11 +2275,62 @@ static bool vrCameraAttached(float vpScale, float vpCentre) {
     float kx = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), ky = sqrtf(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
     if (kx < 1e-6f || ky < 1e-6f) return false;
     if (fabsf(m[0] / kx - 1.0f) >= 1e-3f || fabsf(m[5] / ky - 1.0f) >= 1e-3f) return false;
+    // and it sits just in front of the lens: a billboard far away (Gelato Beach's sunbeams, drawn unrotated
+    // too) is part of the world, and drawn from the game camera it hung in the sky, following the head
+    const VtxFmtLayout& lf = vtxFmtLayout(s_bfmt);
+    for (uint32_t v = 0; v < s_bcount; v++) {
+        const uint8_t* vx = s_bdata.data + size_t(v) * s_bstride;
+        float pos[3], mv[12];
+        memcpy(pos, vx, 12);
+        uint32_t vi = (s_bfmt & VF_MTX) ? (vx[lf.mtx] & 63) : (g.xfReg[XFR_MATIDX_A] & 63);
+        memcpy(mv, &g.xfMem[vi * 4], 48);
+        if (mv[8] * pos[0] + mv[9] * pos[1] + mv[10] * pos[2] + mv[11] < -3000.0f) return false;
+    }
     float lo, hi;
     screenExtent(vpScale, vpCentre, &lo, &hi);
     return hi - lo >= 0.9f * float(EFB_W);
 }
 static bool s_vrPartial;  // the last draw classified went to a part of the picture (work for a texture)
+// Where this frame's work for a texture drew in the eye's EFB (GL scissor, left eye), before the world. On the
+// screen the world then covers it; in the eyes the world is drawn from elsewhere, and what the pass left there
+// (Gelato Beach's mirrors and sea reflections draw a corner first) showed through: its depth kept the sky out,
+// and the sky, blended over it, showed its colours (a white corner fixed to the head).
+static int s_vrPartRect[4];  // x0 y0 x1 y1, empty when x1 <= x0
+static void vrClearPartRect() {
+    const int* r = s_vrPartRect;
+    if (r[2] <= r[0] || r[3] <= r[1]) return;
+    uint32_t ar = g.bp[BP_CLEAR_AR], gb = g.bp[BP_CLEAR_GB], z = g.bp[BP_CLEAR_Z];
+    glcCap(GL_SCISSOR_TEST, g_glc.scissor, true);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glClearColor(float(ar & 255) / 255.0f, float((gb >> 8) & 255) / 255.0f, float(gb & 255) / 255.0f, 1.0f);
+    glClearDepth(double(z & 0xFFFFFF) / 16777215.0);
+    glScissor(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (s_eyeX) {
+        glScissor(r[0] + s_eyeX, r[1], r[2] - r[0], r[3] - r[1]);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, s_efbFboR);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
+    }
+    glClearColor(0, 0, 0, 1);
+    glScissor(g_glc.sc[0], g_glc.sc[1], g_glc.sc[2], g_glc.sc[3]);
+    glColorMask(g_glc.cmask[0], g_glc.cmask[1], g_glc.cmask[2], g_glc.cmask[3]);
+    glDepthMask(g_glc.depthMask);
+    s_vrPartRect[0] = s_vrPartRect[2] = 0;
+}
+static void vrNotePartial() {
+    const GLint* c = g_glc.sc;
+    int* r = s_vrPartRect;
+    if (r[2] <= r[0]) {
+        r[0] = c[0], r[1] = c[1], r[2] = c[0] + c[2], r[3] = c[1] + c[3];
+        return;
+    }
+    r[0] = std::min(r[0], int(c[0])), r[1] = std::min(r[1], int(c[1]));
+    r[2] = std::max(r[2], int(c[0] + c[2])), r[3] = std::max(r[3], int(c[1] + c[3]));
+}
 static VrDraw vrClassify(bool samplesCopy) {
     s_vrPartial = false;
     if (!vrImmersive()) return VR_NONE;
@@ -2298,7 +2349,12 @@ static VrDraw vrClassify(bool samplesCopy) {
         if (!s_vrWorldSeen && g_glc.blend != 1) return VR_EYES;
         return VR_HUD;
     }
-    if (partial || vrCameraAttached(sx, cx)) return VR_EYES;
+    if (partial) {
+        if (!s_vrWorldSeen && g_glc.scissor) vrNotePartial();
+        return VR_EYES;
+    }
+    if (vrCameraAttached(sx, cx)) return VR_EYES;
+    if (!s_vrWorldSeen) vrClearPartRect();
     s_vrWorldSeen = true;
     return VR_WORLD;
 }
@@ -2821,6 +2877,7 @@ static void copyEfb(uint32_t ctrl) {
             xfb.wR = xfb.hR = 0;
         }
         s_vrWorldSeen = false;
+        s_vrPartRect[0] = s_vrPartRect[2] = 0;
         if ((vrTable() || vrWindow()) && s_stereoOn) tableMask(scaledX, scaledY, scaledW, scaledH);
         if (vrImmersive() && s_stereoOn) eyeDepth(scaledX, scaledY, scaledW, scaledH);
         if (vrImmersive()) {  // the frame's HUD for its panel, and a clear target for the next
