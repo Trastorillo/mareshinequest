@@ -1090,8 +1090,11 @@ void setCpuBoost() {
 
 // SMS_VR_PASSTHROUGH: the cameras' view of the room as the bottom layer,
 // started and paused as the setting changes.  True while it is showing.
+// Always under the tabletop; never in immersive VR (the level all around,
+// the room would show through its sky); the setting for the screen and the window.
 bool updatePassthrough() {
-    const bool want = (s_xr.tvr.passthrough || s_xr.tvr.table) && s_xr.hasPassthrough;
+    const Mode m = modeOf(s_xr.tvr);
+    const bool want = (m == kModeTable || (s_xr.tvr.passthrough && m != kModeImmersive)) && s_xr.hasPassthrough;
     if (want == s_xr.passthroughRunning) return want;
     if (want && !s_xr.passthrough) {
         PFN_xrCreatePassthroughFB create = nullptr;
