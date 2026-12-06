@@ -1,0 +1,19 @@
+Reason: port (Mareshine Quest): the shadow volumes' alpha-clearing box is drawn by its far faces only, the same pixels at half the fill.
+--- a/src/MarioUtil/ShadowUtil.cpp
++++ b/src/MarioUtil/ShadowUtil.cpp
+@@ -1179,7 +1179,15 @@
+ 			if (!(param_1 & ary->unk0))
+ 				continue;
+ 
++#ifdef TARGET_PC
++			// Mareshine (Quest): the box that clears the volumes' alpha is
++			// drawn by its far faces only, as the game's own last box is
++			// (its faces turn inward: the far ones face the eye, GX's front):
++			// the same pixels, outside it or inside, at half the fill
++			GXSetCullMode(GX_CULL_BACK);
++#else
+ 			GXSetCullMode(GX_CULL_NONE);
++#endif
+ 			GXLoadPosMtxImm(param_2->getViewMtx(), GX_PNMTX0);
+ 			GXSetColorUpdate(GX_FALSE);
+ 			GXSetDstAlpha(GX_TRUE, 0);

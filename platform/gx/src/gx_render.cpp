@@ -2449,7 +2449,8 @@ void profFrame() {
         }
         GLuint ns = 0;
         glGetQueryObjectuiv(pq.q, GL_QUERY_RESULT, &ns);
-        if (!disjoint) s_profKinds[pq.key].ns += ns;
+        // a query left open over a wait (the menus' HUD showed seconds a frame): not a draw's time
+        if (!disjoint && ns < 50000000u) s_profKinds[pq.key].ns += ns;
         s_profFree.push_back(pq.q);
     }
     s_profPending.resize(keep);
@@ -2477,8 +2478,9 @@ uint32_t s_profUsed = 0, s_profCopies = 0;
 int s_profVr = 0;
 const char* describeBatch(char* out, size_t n) {
     const uint32_t gen = g.bp[BP_GENMODE];
-    int o = snprintf(out, n, "vr %d tev %u ind %u blend %u zmode %X verts-fmt %X tex:", s_profVr, ((gen >> 10) & 15) + 1,
-                     (gen >> 16) & 7, g_glc.blend == 1 ? 1u : 0u, g.bp[BP_ZMODE] & 0x1F, s_bfmt);
+    int o = snprintf(out, n, "vr %d tev %u ind %u blend %u zmode %X cull %u colour %u verts-fmt %X tex:", s_profVr,
+                     ((gen >> 10) & 15) + 1, (gen >> 16) & 7, g_glc.blend == 1 ? 1u : 0u, g.bp[BP_ZMODE] & 0x1F,
+                     (gen >> 14) & 3, (g.bp[BP_CMODE0] >> 3) & 1, s_bfmt);
     for (int m = 0; m < 8 && o > 0 && size_t(o) < n; m++) {
         if (!(s_profUsed & (1u << m))) continue;
         const uint32_t img0 = g.bp[bpTexReg(BP_TX_IMAGE0, m)];
@@ -2614,6 +2616,9 @@ void flushBatch() {
             for (int m = 0; m < 8; m++)
                 if (used & (1u << m)) key = key * 31 + uint64_t(uintptr_t(g.texImage[m]));
             key ^= uint64_t(g_glc.blend == 1) << 59;
+            // the passes of one program apart (the shadow volumes: their box, front faces, back faces)
+            key ^= uint64_t(g.bp[BP_ZMODE] & 0x1F) << 52 ^ uint64_t((g.bp[BP_GENMODE] >> 14) & 3) << 50 ^
+                   uint64_t((g.bp[BP_CMODE0] >> 3) & 1) << 49;
             profBegin(key, describeBatch, s_bcount);
         }
     }
