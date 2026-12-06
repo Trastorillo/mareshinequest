@@ -1298,7 +1298,8 @@ void eyeView(const XrPosef& pose, float m[16]) {
 // beside or behind the eye. eyeView: eye-from-stage.
 void tableFov(const float eyeView[16], const VrParams& p, XrFovf& fov) {
     float l = 1e9f, r = -1e9f, d = 1e9f, u = -1e9f;
-    float yLow = -p.height - p.below, yHigh = -p.height + 0.6f * std::max(p.halfX, p.halfZ);
+    // room above: as high as the table is wide (Gelato Beach's tower and the bird over it were cut at 0.6)
+    float yLow = -p.height - p.below, yHigh = -p.height + 1.0f * std::max(p.halfX, p.halfZ);
     if (p.sphere) {
         yLow = -p.height - p.drop - p.halfX;
         yHigh = -p.height - p.drop + p.halfX;
@@ -1317,7 +1318,7 @@ void tableFov(const float eyeView[16], const VrParams& p, XrFovf& fov) {
         u = std::max(u, y / -z);
     }
     // a margin for the head moving before the frame is shown, and never wider than the eye sees
-    const float mx = 0.04f * (r - l), my = 0.04f * (u - d);
+    const float mx = 0.06f * (r - l), my = 0.08f * (u - d);
     l = std::max(l - mx, tanf(fov.angleLeft));
     r = std::min(r + mx, tanf(fov.angleRight));
     d = std::max(d - my, tanf(fov.angleDown));
