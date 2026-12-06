@@ -392,3 +392,6 @@ extern "C" int GXPC_VrClipLogWanted() {
     s_until = now + 0.05;
     return 1;
 }
+
+// 1 while immersive VR culls the world from the headset (GXPC_VrCullSphere answers), else 0.
+extern "C" int GXPC_VrCullActive() { return s.cullOn ? 1 : 0; }
