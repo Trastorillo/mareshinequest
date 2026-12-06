@@ -199,3 +199,6 @@ extern "C" void GXPC_SetPlayState(int state) {
 }
 
 extern "C" void GXPC_DrawDistanceNewStage(void) { reset("new stage"); }
+
+// 1 during talks and cutscenes (their cameras start far from what they show), else 0.
+extern "C" int GXPC_InCutscene(void) { return s_dd.play == 2 ? 1 : 0; }

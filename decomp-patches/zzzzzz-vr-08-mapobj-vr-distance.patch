@@ -6,7 +6,7 @@ Reason: port (Mareshine Quest): in VR, map objects are not capped at 40 m from t
  // never below 25 m (platform/gx/src/gx_drawdist.cpp)
  extern "C" float GXPC_AdaptiveDrawDistance(float dist) __attribute__((weak));
 +// Mareshine (Quest): 1 while VR culls from the headset (platform/gx/src/gx_vr.cpp)
-+extern "C" int GXPC_VrCullActive();
++extern "C" int GXPC_VrCullActive(); extern "C" int GXPC_InCutscene();
  #include <Camera/Camera.hpp>
  #include <math.h>
  // Diagnosis: with a file vr_clip_log beside settings.txt, every map object's
@@ -18,8 +18,8 @@ Reason: port (Mareshine Quest): in VR, map objects are not capped at 40 m from t
 +		// Mareshine (Quest): in VR the level is seen from the headset, the
 +		// whole of it on the table, not from the game camera behind Mario:
 +		// no 40 m cap measured from that camera (Gelato Beach's mirrors went
-+		// and came as Mario moved), only the manager's own distance
-+		if (maxClip > 0.0f && clipFar > maxClip && !GXPC_VrCullActive())
++		// and came as Mario moved), nor in cutscenes, only the manager distance
++		if (maxClip > 0.0f && clipFar > maxClip && !GXPC_VrCullActive() && !GXPC_InCutscene())
 +#else
  		if (maxClip > 0.0f && clipFar > maxClip)
 +#endif
@@ -33,8 +33,8 @@ Reason: port (Mareshine Quest): in VR, map objects are not capped at 40 m from t
 +		// Mareshine (Quest): objects left at the world's origin have their
 +		// model placed in the level's own coordinates (Gelato Beach's sand
 +		// egg on its tower, the juice blocks): their clip sphere says nothing
-+		// of where they are, so in VR they are never clipped
-+		if (GXPC_VrCullActive()) {
++		// of where they are, so they are never clipped (also flat: the intro)
++		{
 +			for (int i = 0; i < mObjNum; ++i) {
 +				TLiveActor* actor = getObj(i);
 +				const Vec& p = actor->mPosition;
