@@ -1,47 +1,57 @@
-Reason: port (Mareshine Quest): in VR, map objects are not capped at 40 m from the game camera, and objects at the world's origin are never clipped (Gelato Beach's sand egg tower and mirrors vanished as Mario moved).
+Reason: port (Mareshine Quest): in VR and cutscenes the terrain objects' managers lose the 40 m cap from the game camera, and objects at the world's origin are never clipped (Gelato Beach's sand egg tower and mirrors vanished as Mario moved).
 --- a/src/MoveBG/MapObjManager.cpp
 +++ b/src/MoveBG/MapObjManager.cpp
-@@ -538,6 +538,8 @@
+@@ -1,4 +1,5 @@
+ #include <MoveBG/MapObjManager.hpp>
++#include <string.h>
+ #include <MoveBG/MapObjBase.hpp>
+ #include <MoveBG/Item.hpp>
+ #include <MoveBG/MapObjBall.hpp>
+@@ -538,6 +539,10 @@
  // Mareshine (Quest): `dist` (cm) shortened by the adaptive draw distance,
  // never below 25 m (platform/gx/src/gx_drawdist.cpp)
  extern "C" float GXPC_AdaptiveDrawDistance(float dist) __attribute__((weak));
-+// Mareshine (Quest): 1 while VR culls from the headset (platform/gx/src/gx_vr.cpp)
-+extern "C" int GXPC_VrCullActive(); extern "C" int GXPC_InCutscene();
- #include <Camera/Camera.hpp>
- #include <math.h>
- // Diagnosis: with a file vr_clip_log beside settings.txt, every map object's
-@@ -552,7 +554,15 @@
++// Mareshine (Quest): 1 while VR culls from the headset (platform/gx/src/gx_vr.cpp),
++// 1 during talks and cutscenes (platform/gx/src/gx_drawdist.cpp)
++extern "C" int GXPC_VrCullActive();
++extern "C" int GXPC_InCutscene();
+ #endif
+ 
+ void TMapObjBaseManager::clipActors(JDrama::TGraphics* param_1)
+@@ -545,7 +550,19 @@
  	if (!(unk30 & 2)) {
  		float clipFar = unk38;
  		float maxClip = SMS_GetMapObjClipDist();
 +#ifdef TARGET_PC
 +		// Mareshine (Quest): in VR the level is seen from the headset, the
 +		// whole of it on the table, not from the game camera behind Mario:
-+		// no 40 m cap measured from that camera (Gelato Beach's mirrors went
-+		// and came as Mario moved), nor in cutscenes: for the terrain objects' managers (their names have chikei, terrain), not trees and items (all of a beach's trees cost 8 ms)
-+		if (maxClip > 0.0f && clipFar > maxClip && !((GXPC_VrCullActive() || GXPC_InCutscene()) && getName() && strstr(getName(), "\x92\x6e\x8c\x60")))
++		// the terrain objects' managers (their names have chikei, terrain)
++		// lose the 40 m cap measured from that camera, in VR and cutscenes
++		// (Gelato Beach's mirrors went and came as Mario moved); trees and
++		// items keep it (all of a beach's trees cost 8 ms a frame)
++		if (maxClip > 0.0f && clipFar > maxClip
++		    && !((GXPC_VrCullActive() || GXPC_InCutscene()) && getName()
++		         && strstr(getName(), "\x92\x6e\x8c\x60")))
 +#else
  		if (maxClip > 0.0f && clipFar > maxClip)
 +#endif
  			clipFar = maxClip;
  #ifdef TARGET_PC
  		if (GXPC_AdaptiveDrawDistance)
-@@ -571,6 +581,18 @@
+@@ -564,6 +581,16 @@
  			    || actor->isActorType(0x400000AB))
  				actor->offLiveFlag(LIVE_FLAG_CLIPPED_OUT);
  		}
 +		// Mareshine (Quest): objects left at the world's origin have their
 +		// model placed in the level's own coordinates (Gelato Beach's sand
 +		// egg on its tower, the juice blocks): their clip sphere says nothing
-+		// of where they are, so they are never clipped (also flat: the intro)
-+		{
-+			for (int i = 0; i < mObjNum; ++i) {
-+				TLiveActor* actor = getObj(i);
-+				const Vec& p = actor->mPosition;
-+				if (p.x == 0.0f && p.y == 0.0f && p.z == 0.0f)
-+					actor->offLiveFlag(LIVE_FLAG_CLIPPED_OUT);
-+			}
++		// of where they are, so they are never clipped
++		for (int i = 0; i < mObjNum; ++i) {
++			TLiveActor* actor = getObj(i);
++			const Vec& p = actor->mPosition;
++			if (p.x == 0.0f && p.y == 0.0f && p.z == 0.0f)
++				actor->offLiveFlag(LIVE_FLAG_CLIPPED_OUT);
 +		}
- 		if (GXPC_VrClipLogWanted()) {
- 			port_log("[clip] manager %s: %d objects, radius %.0f, far %.0f\n",
- 			         getName() ? getName() : "?", mObjNum, unk3C, clipFar);
+ #endif
+ 	}
+ }

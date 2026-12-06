@@ -58,32 +58,8 @@ FILE* traceFile() {
     return s_file;
 }
 
-// With a file gx_trace beside settings.txt (made while playing, over adb), the next display frame is traced there
-// as gx_trace_frame<n>.txt, and gx_trace goes.
-static void traceTrigger() {
-    static int s_check = 0;
-    if (++s_check % 15) return;
-    const char* settings = getenv("SMS_SETTINGS");
-    if (!settings) return;
-    char dir[1024];
-    snprintf(dir, sizeof dir, "%s", settings);
-    char* slash = strrchr(dir, '/');
-    if (slash) *slash = 0;
-    else snprintf(dir, sizeof dir, ".");
-    char trigger[1100];
-    snprintf(trigger, sizeof trigger, "%s/gx_trace", dir);
-    FILE* t = fopen(trigger, "r");
-    if (!t) return;
-    fclose(t);
-    remove(trigger);
-    setenv("SMS_GX_DUMP_DIR", dir, 1);
-    unsetenv("SMS_GX_TRACE_FILE");
-    s_first = s_last = int(s_curFrame) + 1;
-}
-
 void traceFrameAdvance() {
     if (s_first == -2) traceInit();
-    traceTrigger();
     s_curFrame++;
     if (s_first >= 0) openFor(s_curFrame);
 }
@@ -268,10 +244,10 @@ void traceDraw(int prim, uint32_t nverts, uint32_t nidx, const HostVertex* v, in
                  m1 = g.bp[bpTexReg(BP_TX_MODE1, m)], tl2 = g.bp[bpTexReg(BP_TX_TLUT, m)];
         int cw = 0, ch = 0;
         bool copy = efbCopyLookup(g.texImage[m], &cw, &ch) != 0;
-        fprintf(f, "  texmap%d: %p fmt=%u %ux%u wrap=%u/%u filt=mag%u min%u lod=%u..%u bias=%d tlut=%03X/%u%s hostbias=%.2f\n", m,
+        fprintf(f, "  texmap%d: %p fmt=%u %ux%u wrap=%u/%u filt=mag%u min%u lod=%u..%u bias=%d tlut=%03X/%u%s\n", m,
                 (const void*)g.texImage[m], (img0 >> 20) & 15, (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1, m0 & 3,
                 (m0 >> 2) & 3, (m0 >> 4) & 1, (m0 >> 5) & 7, m1 & 0xFF, (m1 >> 8) & 0xFF, int(int8_t((m0 >> 9) & 0xFF)),
-                tl2 & 0x3FF, (tl2 >> 10) & 3, copy ? " [EFB copy]" : "", double(textureLodBias(m)));
+                tl2 & 0x3FF, (tl2 >> 10) & 3, copy ? " [EFB copy]" : "");
     }
     fprintf(f, "  vcd: lo=%05X hi=%04X  matidx A=%08X B=%08X  vat%u: %08X %08X %08X\n", g.cpVcdLo, g.cpVcdHi,
             g.xfReg[XFR_MATIDX_A], g.xfReg[XFR_MATIDX_B], g_traceLastVat, g.cpVatA[g_traceLastVat],

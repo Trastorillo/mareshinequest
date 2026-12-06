@@ -8,10 +8,6 @@
 #include <algorithm>
 #include <math.h>
 #include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <time.h>
-#include <string>
 
 namespace gx {
 namespace {
@@ -366,30 +362,6 @@ extern "C" int GXPC_VrCullSphere(const float* p, float radius, float farClip) {
             return 0;
         }
     }
-    return 1;
-}
-
-// Diagnosis (decomp-patches/zzzzzz-vr-07): with a file vr_clip_log beside settings.txt (made over adb while
-// playing), the map objects' managers log their clipping for one frame (all the calls in the next 50 ms), and
-// the file goes.
-extern "C" int GXPC_VrClipLogWanted() {
-    static double s_nextCheck = 0.0, s_until = -1.0;
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    const double now = double(ts.tv_sec) + double(ts.tv_nsec) * 1e-9;
-    if (now < s_until) return 1;
-    if (now < s_nextCheck) return 0;
-    s_nextCheck = now + 1.0;
-    const char* settings = getenv("SMS_SETTINGS");
-    if (!settings) return 0;
-    std::string trigger(settings);
-    const size_t slash = trigger.rfind('/');
-    trigger = (slash == std::string::npos ? std::string(".") : trigger.substr(0, slash)) + "/vr_clip_log";
-    FILE* f = fopen(trigger.c_str(), "r");
-    if (!f) return 0;
-    fclose(f);
-    remove(trigger.c_str());
-    s_until = now + 0.05;
     return 1;
 }
 
