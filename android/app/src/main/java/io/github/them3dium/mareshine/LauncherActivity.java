@@ -94,6 +94,7 @@ public class LauncherActivity extends AppActivity {
         btnSettings.setOnClickListener(v ->
             startActivityForResult(new Intent(this, SettingsActivity.class), REQUEST_SETTINGS));
 
+        if (savedInstanceState == null) Updates.check(this);
         checkIsoAndRefreshUi();
         boolean restarting = getIntent() != null && getIntent().getBooleanExtra(EXTRA_AUTOSTART, false);
         handleAutostart(getIntent());

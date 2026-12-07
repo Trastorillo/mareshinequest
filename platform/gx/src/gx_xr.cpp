@@ -96,10 +96,10 @@ struct VrSettings {
     bool sphere = true;
     float bubbleSize = 1.0f;                      // its diameter, m
     // the diorama reprojected at every headset frame (gx_reproj.h): 0 off, 1 the eyes' position, 2 all of the pose
-    int reproj = 1, reprojRefine = 0, reprojEdges = 1, reprojGrid = 1;
+    int reproj = 1, reprojRefine = 1, reprojEdges = 1, reprojGrid = 1;
     // the world moved on between the game's frames as the diorama's rig moved it, and what is around Mario as he
     // moved (gx_reproj.h): 1 on, 0 off
-    int reprojMotion = 1;
+    int reprojMotion = 0;
     // the window: the world at its own scale through a framed window in the room (SMS_VR_WINDOW)
     bool window = false;
     float windowWidth = 1.2f;                      // m, 16:9
