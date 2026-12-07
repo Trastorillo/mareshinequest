@@ -45,12 +45,14 @@ struct Item {
 const Option kMode[] = {{"ventana", "Ventana"}, {"maqueta", "Maqueta"}, {"inmersivo", "Inmersivo"}};
 const Option kRefresh[] = {{"72", "72 Hz"}, {"80", "80 Hz"}, {"90", "90 Hz (recomendado)"}, {"120", "120 Hz"}};
 const Option kShape[] = {{"sphere", "Burbuja"}, {"box", "Caja"}};
+const Option kReprojStyle[] = {{"movimiento", "Movimiento"}, {"bordes", "Bordes finos"}};
 
 const Item kGeneral[] = {
     {"MODE", "Modo", "Ventana al mundo, maqueta en la mesa o el mundo a tu alrededor", kStepper, OPTS(kMode)},
     {"SMS_VR_PASSTHROUGH", "Passthrough (tu habitación)", "Apagado: negro alrededor de la ventana", kSwitch},
     {"SMS_VR_REFRESH", "Frecuencia de las gafas", "90 o 120: cada imagen del juego dura lo mismo (72 y 80 dan tirones)", kStepper, OPTS(kRefresh)},
     {"SMS_VR_REPROJECTION", "Reproyección", "Cada imagen de las gafas, para donde están tus ojos", kSwitch},
+    {"REPROJ_STYLE", "Reproyección: prioridad", "Movimiento: sigue a Mario entre imágenes. Bordes finos: contornos sin escalones", kStepper, OPTS(kReprojStyle)},
     {"SMS_VR_CPU_BOOST", "CPU al máximo", "Más fluido donde manda la CPU; gasta más", kSwitch},
     {"SMS_VR_SUPER_RES", "Super Resolution", "Las gafas enfocan la imagen (maqueta e inmersivo)", kSwitch},
 };

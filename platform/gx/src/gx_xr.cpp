@@ -489,6 +489,7 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     auto pct = [](float f) { return num(std::round(f * 100.0f)); };
     if (!strcmp(key, "MODE")) return modeName(modeOf(vr));
     if (!strcmp(key, "RES_MAX")) return num(renderScaleMax());
+    if (!strcmp(key, "REPROJ_STYLE")) return vr.reprojRefine > 0 ? "bordes" : "movimiento";
     if (!strcmp(key, "SMS_VR_PASSTHROUGH")) return vr.passthrough ? "1" : "0";
     if (!strcmp(key, "SMS_VR_REFRESH")) return std::to_string(vr.refresh);
     if (!strcmp(key, "SMS_VR_REPROJECTION")) return std::to_string(vr.reproj);
@@ -601,6 +602,10 @@ void panelSet(const char* key, const char* value) {
         queueChange("SMS_VR_WINDOW", !strcmp(value, "ventana") ? "1" : "0");
         queueChange("SMS_VR_TABLE", !strcmp(value, "maqueta") ? "1" : "0");
         queueChange("SMS_VR_IMMERSIVE", !strcmp(value, "inmersivo") ? "1" : "0");
+    } else if (!strcmp(key, "REPROJ_STYLE")) {  // one or the other: the refinement turns the motion off
+        const bool edges = !strcmp(value, "bordes");
+        queueChange("SMS_VR_REPROJECTION_REFINE", edges ? "1" : "0");
+        queueChange("SMS_VR_REPROJECTION_MOTION", edges ? "0" : "1");
     } else {
         queueChange(key, value);
     }
