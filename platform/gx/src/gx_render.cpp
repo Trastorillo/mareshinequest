@@ -394,7 +394,6 @@ static const void* s_lastXfb = nullptr;
 
 void markXfMemDirty() { s_xfDirty = true; }
 FILE* traceFile();
-const char* traceDir();
 void traceFrameAdvance();
 void traceDraw(int prim, uint32_t nverts, uint32_t nidx, const HostVertex* v, int progId);
 void traceCopy(bool disp, int x, int y, int w, int h, const void* dest, uint32_t ctrl);
@@ -2473,9 +2472,6 @@ extern "C" void GXPC_SetMirrorView(const float* view) {
     memcpy(s_mirrorView, view, sizeof s_mirrorView);
     s_mirrorViewSet = true;
     s_mirrorViewFrame = s_frameNo;
-    if (traceFile())
-        fprintf(traceFile(), "# mirror view: %g %g %g %g | %g %g %g %g | %g %g %g %g%c", view[0], view[1], view[2], view[3],
-                view[4], view[5], view[6], view[7], view[8], view[9], view[10], view[11], 10);
 }
 // 3D: a mirror's picture (a perspective drawing into part of the EFB on a stage with a mirror this frame) is moved per
 // eye by its depth like the world, at its own lens's scale (the same angles), and the water reading it moves its
@@ -2740,36 +2736,6 @@ void flushBatch() {
     s_bcount = 0;
     if (traceFile()) {
         traceProbe();
-        if (traceDir()) {  // the EFB at a few points of the 256x256 corner after this draw (the left eye)
-            const GLuint rf = efbReadFbo(false);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, rf);
-            unsigned char px[4];
-            {  // the default position matrix (MATIDX A's low bits)
-                const uint32_t mi = (g.xfReg[XFR_MATIDX_A] & 63) * 4;
-                float m[12];
-                memcpy(m, &g.xfMem[mi], 48);
-                fprintf(traceFile(), "  posmtx%u: %g %g %g %g | %g %g %g %g | %g %g %g %g%c", mi / 4, m[0], m[1], m[2], m[3],
-                        m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], 10);
-            }
-            if (s_mirrorViewSet) {  // the texture matrices of the texgens (MATIDX's tex fields)
-                const uint32_t ma = g.xfReg[XFR_MATIDX_A];
-                for (int t = 0; t < 2; t++) {
-                    const uint32_t ti = (ma >> (6 + 6 * t)) & 63;
-                    float m[12];
-                    memcpy(m, &g.xfMem[ti * 4], 48);
-                    fprintf(traceFile(), "  texmtx%u: %g %g %g %g | %g %g %g %g | %g %g %g %g%c", ti, m[0], m[1], m[2], m[3],
-                            m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], 10);
-                }
-            }
-            fprintf(traceFile(), "  efb after:");
-            const int pts[5][2] = {{128, 128}, {64, 64}, {192, 64}, {64, 192}, {192, 192}};
-            for (const auto& pt : pts) {
-                glReadPixels(int(float(pt[0]) * s_scale), int(float(pt[1]) * s_scale), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-                fprintf(traceFile(), " (%d,%d)=%02X%02X%02X%02X", pt[0], pt[1], px[0], px[1], px[2], px[3]);
-            }
-            fprintf(traceFile(), "%c", 10);
-            glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
-        }
         glcInvalidate();
     }
     if (skyMtx) {  // the game's matrix back
@@ -3149,20 +3115,6 @@ static void copyEfb(uint32_t ctrl) {
         glBindVertexArray(s_copyVao);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glBindVertexArray(s_vao);
-        if (traceFile() && traceDir()) {  // the traced frame's copies as pictures (copy_<n>.pam, RGBA, bottom row first)
-            static int s_copyNo = 0;
-            char path[1024];
-            snprintf(path, sizeof path, "%s/copy_%d.pam", traceDir(), s_copyNo);
-            fprintf(traceFile(), "# copy picture %s %dx%d\n", path, ow, oh);
-            s_copyNo++;
-            std::vector<unsigned char> px(size_t(ow) * size_t(oh) * 4);
-            glReadPixels(0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-            if (FILE* pf = fopen(path, "wb")) {
-                fprintf(pf, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", ow, oh);
-                fwrite(px.data(), 1, px.size(), pf);
-                fclose(pf);
-            }
-        }
         s_stats.efbCopies++;
         // R8 copies are the game's shared pollution map: Mario and NPCs
         // inspect its CPU bytes even with optional copy readbacks disabled.
