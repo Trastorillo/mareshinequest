@@ -1,0 +1,25 @@
+Reason: port (Mareshine Quest): the mirror camera's view goes to the renderer, which draws the sky into a mirror's picture with it (Bianco Hills' lake: the sky there came with the 2D screens' camera, fixed to the picture, so it turned with Mario's camera).
+--- a/src/Map/MapMirror.cpp
++++ b/src/Map/MapMirror.cpp
+@@ -88,6 +88,10 @@
+ 	C_MTXLookAt(unk30, unk98, vecs.mUp, vecs.mTarget);
+ }
+ 
++#ifdef TARGET_PC
++extern "C" void GXPC_SetMirrorView(const float* view) __attribute__((weak));
++#endif
++
+ // TODO: frame 0x40 short (0x28 vs 0x68), instructions exact. Camera, matrix
+ // and projection binders price +8 each at most (SMSGetCamera() reads 0); no
+ // single spelling reaches 0x40.
+@@ -101,6 +105,10 @@
+ 		f32 aspect = SMSGetCamera()->mAspect;
+ 		C_MTXPerspective(projMtx, unk80 * fovy, aspect, near, far);
+ 		MTXCopy(unk30, graphics->mViewMtx);
++#ifdef TARGET_PC
++		if (GXPC_SetMirrorView)
++			GXPC_SetMirrorView(&unk30[0][0]);
++#endif
+ 		graphics->mNearPlane = SMSGetCamera()->mNear;
+ 		graphics->mFarPlane  = SMSGetCamera()->getFar();
+ 		if (cue & CUE_SET_PROJECTION)

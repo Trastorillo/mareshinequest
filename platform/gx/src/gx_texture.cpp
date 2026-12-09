@@ -293,6 +293,7 @@ struct CopyEntry {
     uint32_t bytes;  // size of the destination in RAM (0 if not written back)
     GLuint twin;     // stereoscopic 3D: the same copy from the right eye's EFB (0: none yet)
     int twinW, twinH;
+    bool screen;     // a picture of the whole screen (not a mirror's own picture in a corner)
 };
 static std::unordered_map<const void*, CopyEntry> s_copies;
 
@@ -343,7 +344,12 @@ unsigned efbCopyLookup(const void* addr, int* w, int* h) {
     return it->second.tex;
 }
 
-void efbCopyRegister(const void* addr, unsigned tex, int w, int h, uint32_t fmt) {
+bool efbCopyIsScreen(const void* addr) {
+    auto it = s_copies.find(addr);
+    return it != s_copies.end() && it->second.screen;
+}
+
+void efbCopyRegister(const void* addr, unsigned tex, int w, int h, uint32_t fmt, bool screen) {
     drainDeletedCopies();
     auto it = s_copies.find(addr);
     GLuint twin = 0;
@@ -357,7 +363,7 @@ void efbCopyRegister(const void* addr, unsigned tex, int w, int h, uint32_t fmt)
         twinW = it->second.twinW;
         twinH = it->second.twinH;
     }
-    s_copies[addr] = CopyEntry{tex, w, h, fmt, 0, twin, twinW, twinH};
+    s_copies[addr] = CopyEntry{tex, w, h, fmt, 0, twin, twinW, twinH, screen};
 }
 
 unsigned efbCopyTwin(const void* addr, int w, int h) {

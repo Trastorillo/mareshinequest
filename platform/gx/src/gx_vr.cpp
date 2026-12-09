@@ -310,6 +310,27 @@ const float* vrDrawMatrix(int eye, unsigned* id) {
     return s.draw[eye].m;
 }
 
+bool vrMirrorMatrices(int eye, const float view[12], float pass[16], float tex[16]) {
+    if (!s.on) return false;
+    unsigned id;
+    vrDrawMatrix(eye, &id);
+    if (!s.drawValid) return false;
+    // the mirror camera's view is D * gameView * reflection (D: y turned over, the game's upright look-at), so
+    // the reflected world point of a point in the mirror's view space v is worldFromView(gameView) * D * v, and
+    // draw (eye clip from the game view) * D takes it to the eye. Turned over once more in clip space (y), the
+    // winding is the game's own for its mirror drawing.
+    M4 d = identity();
+    d.m[5] = -1.0f;
+    const M4 p = mul(mul(d, s.draw[eye]), d);
+    M4 u = identity();
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 4; c++) u.m[c * 4 + r] = view[r * 4 + c];
+    const M4 t = mul(p, mul(u, worldFromView(s.lastView)));
+    memcpy(pass, p.m, sizeof p.m);
+    memcpy(tex, t.m, sizeof t.m);
+    return true;
+}
+
 const float* vrTableMatrix() {
     static const float kZero[16] = {};
     if (!(s.params.table || s.params.window) || !s.drawValid) return kZero;

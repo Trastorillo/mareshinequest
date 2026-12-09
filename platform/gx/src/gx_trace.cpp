@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
+#include <sys/stat.h>
 #include <math.h>
 #if !defined(__ANDROID__) && !defined(_WIN32)
 #include <execinfo.h>
@@ -18,6 +20,7 @@ static int s_first = -2, s_last = -2;
 static uint32_t s_curFrame = 0;
 static FILE* s_file = nullptr;
 static uint32_t s_drawNo = 0;
+static std::string s_trigDir;  // set when a gx_trace file beside settings.txt asked for a frame
 uint32_t g_traceLastVat = 0;
 
 static void traceInit() {
@@ -37,7 +40,8 @@ static void openFor(uint32_t frame) {
     if (int(frame) < s_first || int(frame) > s_last) return;
     char path[1024];
     const char* f = getenv("SMS_GX_TRACE_FILE");
-    if (f && s_first == s_last) snprintf(path, sizeof path, "%s", f);
+    if (!s_trigDir.empty()) snprintf(path, sizeof path, "%s/gx_trace_frame%u.txt", s_trigDir.c_str(), frame);
+    else if (f && s_first == s_last) snprintf(path, sizeof path, "%s", f);
     else {
         const char* dir = getenv("SMS_GX_DUMP_DIR");
         snprintf(path, sizeof path, "%s/gx_trace_frame%u.txt", dir ? dir : ".", frame);
@@ -50,6 +54,8 @@ static void openFor(uint32_t frame) {
     s_drawNo = 0;
 }
 
+const char* traceDir() { return s_trigDir.empty() ? nullptr : s_trigDir.c_str(); }
+
 FILE* traceFile() {
     if (s_first == -2) {
         traceInit();
@@ -58,8 +64,27 @@ FILE* traceFile() {
     return s_file;
 }
 
+// With a gx_trace file beside settings.txt (an empty one, put there with adb), the next display frame is traced
+// there as gx_trace_frame<n>.txt, and gx_trace goes.
+static void traceTriggerCheck() {
+    static int s_check = 0;
+    if (++s_check % 15) return;
+    const char* settings = getenv("SMS_SETTINGS");
+    if (!settings) return;
+    std::string dir = settings;
+    const size_t slash = dir.find_last_of('/');
+    dir = slash == std::string::npos ? std::string(".") : dir.substr(0, slash);
+    const std::string trigger = dir + "/gx_trace";
+    struct stat st;
+    if (stat(trigger.c_str(), &st) != 0) return;
+    remove(trigger.c_str());
+    s_trigDir = dir;
+    s_first = s_last = int(s_curFrame + 1);
+}
+
 void traceFrameAdvance() {
     if (s_first == -2) traceInit();
+    traceTriggerCheck();
     s_curFrame++;
     if (s_first >= 0) openFor(s_curFrame);
 }

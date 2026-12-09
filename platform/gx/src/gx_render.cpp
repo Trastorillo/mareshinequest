@@ -394,6 +394,7 @@ static const void* s_lastXfb = nullptr;
 
 void markXfMemDirty() { s_xfDirty = true; }
 FILE* traceFile();
+const char* traceDir();
 void traceFrameAdvance();
 void traceDraw(int prim, uint32_t nverts, uint32_t nidx, const HostVertex* v, int progId);
 void traceCopy(bool disp, int x, int y, int w, int h, const void* dest, uint32_t ctrl);
@@ -874,6 +875,29 @@ static void tableAlpha() {
     }
 }
 
+// The tabletop: Mario's water this frame left its alpha in the EFB for the mask (see tableWater); the draw being
+// made is that water's last pass (not cut where the table ends: the spray goes out over the room).
+static bool s_tabWaterAlpha, s_tabWaterPass;
+
+// Mario's water: its drops add up their thickness in the EFB's alpha (no depth), then a last pass colours by that
+// alpha and sets it to 0. On the tabletop the mask shows the room wherever the world left no depth, so the spray
+// over the room was cut off. That last pass keeps the alpha instead (its colour stays), and the mask goes by it.
+// Mario's silhouette behind walls is drawn the same way (over the world's depth: the mask is the same there).
+static void tableWater() {
+    s_tabWaterPass = false;
+    const uint32_t cm = g.bp[BP_CMODE0], cm1 = g.bp[BP_CMODE1], z = g.bp[BP_ZMODE];
+    if ((g.bp[BP_PE_CONTROL] & 7) != 1) return;                     // no alpha in the EFB
+    if (!(cm & 1) || (cm >> 11) & 1 || !((cm >> 3) & 1)) return;    // not blended, or no colour
+    if (((cm >> 8) & 7) != 6 || ((cm >> 5) & 7) != 7) return;      // not DSTALPHA / INVDSTALPHA
+    if (!((cm1 >> 8) & 1) || (cm1 & 0xFF)) return;                  // the alpha not set to 0
+    if ((z & 1) && ((z >> 1) & 7) == 6) return;                      // GEQUAL: the shadow volumes' back faces
+    if (g_glc.cmask[3]) {
+        g_glc.cmask[3] = GL_FALSE;
+        glColorMask(g_glc.cmask[0], g_glc.cmask[1], g_glc.cmask[2], GL_FALSE);
+    }
+    s_tabWaterAlpha = s_tabWaterPass = true;
+}
+
 static GLuint efbReadFbo(bool depth);
 
 // Each eye's tabletop mask for the display copy's rect (EFB pixels, scaled).
@@ -912,7 +936,8 @@ static void tableMask(int x, int y, int w, int h) {
     glUseProgram(s_tabMaskProg);
     glUniform4f(s_tabMaskURect, float(x) / pw, float(y) / ph, float(w) / pw, float(h) / ph);
     // the translucent draws' alpha only when the game left the EFB's alpha to them
-    glUniform1i(s_tabMaskUOver, (g.bp[BP_PE_CONTROL] & 7) != 1);
+    glUniform1i(s_tabMaskUOver, (g.bp[BP_PE_CONTROL] & 7) != 1 || s_tabWaterAlpha);
+    s_tabWaterAlpha = false;
     memcpy(s_tabMaskBg, s_tabBg, sizeof s_tabBg);
     glActiveTexture(GL_TEXTURE1);
     glBindSampler(1, 0);
@@ -2381,7 +2406,8 @@ static void setImmUniform(const ShaderProgram* sp, int eye) {
     // stays, and the alpha left there by other draws darkened a part of the level (Delfino Plaza's water)
     const uint32_t zm = g.bp[BP_ZMODE];
     const bool booksOnly = !((g.bp[BP_CMODE0] >> 3) & 1) && !((zm & 1) && ((zm >> 4) & 1));
-    const int tabOff = (s_vrNoClip && vrWindow()) || (booksOnly && (vrTable() || vrWindow())) ? 1 : 0;
+    const int tabOff =
+        (s_vrNoClip && vrWindow()) || (booksOnly && (vrTable() || vrWindow())) || s_tabWaterPass ? 1 : 0;
     if (sp->immId == id && sp->tabOff == tabOff) return;
     sp->immId = id;
     sp->tabOff = tabOff;
@@ -2426,11 +2452,103 @@ unsigned vrHudTexture(int* w, int* h) {
     return s_hudPic;
 }
 
+// A mirror's picture (Bianco Hills' lake): the sun and its glow are drawn there with the 2D screens' camera (at
+// 300,240,1300 looking down z: identity rotation, the model just in front of the lens), so the sun covered the whole
+// picture in white and the lake was flat grey. Their draws are left out: additive, into a part of the EFB, placed by
+// that camera.
+static bool twoDCameraPart();
+static bool mirrorStraySun() {
+    const uint32_t cm = g.bp[BP_CMODE0];
+    if (!(cm & 1) || ((cm >> 8) & 7) != 4 || ((cm >> 5) & 7) != 1) return false;  // not SRCALPHA + ONE
+    return twoDCameraPart();
+}
+
+// The mirror camera's view this frame (decomp-patches/zzzzzz-vr-11): the sky drawn into a mirror's picture came with
+// the 2D screens' camera too, fixed to the picture (the lake's sky turned with Mario's camera). It is drawn with the
+// mirror's turn instead (centred on its eye: the dome is ~100 km across).
+static float s_mirrorView[12];
+static bool s_mirrorViewSet;
+static uint32_t s_mirrorViewFrame;
+extern "C" void GXPC_SetMirrorView(const float* view) {
+    memcpy(s_mirrorView, view, sizeof s_mirrorView);
+    s_mirrorViewSet = true;
+    s_mirrorViewFrame = s_frameNo;
+    if (traceFile())
+        fprintf(traceFile(), "# mirror view: %g %g %g %g | %g %g %g %g | %g %g %g %g%c", view[0], view[1], view[2], view[3],
+                view[4], view[5], view[6], view[7], view[8], view[9], view[10], view[11], 10);
+}
+// 3D: a mirror's picture (a perspective drawing into part of the EFB on a stage with a mirror this frame) is moved per
+// eye by its depth like the world, at its own lens's scale (the same angles), and the water reading it moves its
+// texture coordinates the same way (u_texSt): the reflection then lies at its depth behind the water, not painted
+// on the surface and sliding over it as the camera moved.
+static bool s_mirrorDrawn;  // a mirror's picture drawn since the last copy: the next copy is the mirror's
+static float s_mainP00;      // the world's projection x scale (the last full-picture perspective drawing)
+static float s_mirrorSt[4];  // the left eye's shift of this frame's mirror picture
+static bool mirrorActive() { return s_mirrorViewSet && s_frameNo - s_mirrorViewFrame <= 1; }
+static void mirrorShift(float out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    if (!mirrorActive() || !(s_mainP00 > 0.0f) || (g.xfReg[XFR_PROJ + 6] & 1)) return;
+    const float k = fabsf(xff(XFR_PROJ)) / s_mainP00;
+    out[0] = -s_stK * s_stFar * k;
+    out[1] = s_stDepth * s_stFocus / s_stFar;
+    out[2] = kStereoNear / s_stFar;
+}
+static void setTexStUniform(const ShaderProgram* sp, const float v[4]) {
+    if (sp->uTexSt < 0 || !memcmp(sp->texSt, v, sizeof(sp->texSt))) return;
+    memcpy(sp->texSt, v, sizeof(sp->texSt));
+    glUniform4fv(sp->uTexSt, 1, v);
+}
+
+// The VR modes: a mirror's picture (a perspective drawing into part of the EFB on a stage with a mirror) is drawn
+// from each eye reflected in the mirror, and the surface reading it (a world draw sampling a copy that is not of
+// the whole screen) finds each point in the eye's own picture (gx_vr.h vrMirrorMatrices). Drawn from the game
+// camera, the reflection belonged to another viewpoint than the head's and slid and stretched as it moved.
+static void setMirUniform(const ShaderProgram* sp, int mode, int eye) {
+    if (sp->uMir < 0) return;
+    float pass[16], tex[16];
+    if (mode && !vrMirrorMatrices(eye, s_mirrorView, pass, tex)) mode = 0;
+    if (mode == 1 && sp->uMirPass >= 0) glUniformMatrix4fv(sp->uMirPass, 1, GL_FALSE, pass);
+    if (mode == 2 && sp->uMirTex >= 0) glUniformMatrix4fv(sp->uMirTex, 1, GL_FALSE, tex);
+    if (sp->mir != mode) {
+        sp->mir = mode;
+        glUniform1i(sp->uMir, mode);
+    }
+}
+
+static bool twoDCameraPart() {  // a perspective draw into a part of the EFB, placed by the 2D screens' camera
+    if (g.xfReg[XFR_PROJ + 6] & 1) return false;
+    const float sx = xff(XFR_VIEWPORT), cx = xff(XFR_VIEWPORT + 3) - 342.0f;
+    if (fabsf(fabsf(sx) * 2.0f - float(EFB_W)) < 2.0f && fabsf(cx - float(EFB_W) / 2) < 2.0f) return false;
+    float m[12];
+    memcpy(m, &g.xfMem[(g.xfReg[XFR_MATIDX_A] & 63) * 4], 48);
+    if (fabsf(m[1]) + fabsf(m[2]) + fabsf(m[4]) + fabsf(m[6]) + fabsf(m[8]) + fabsf(m[9]) > 1e-4f) return false;
+    return fabsf(m[3] + 300.0f) < 1.0f && fabsf(m[7] + 240.0f) < 1.0f && fabsf(m[11] + 1300.0f) < 50.0f;
+}
+
 void flushBatch() {
     if (!s_bidx.size || !s_ready) {
         s_bidx.size = s_bdata.size = 0;
         s_bcount = 0;
         return;
+    }
+    if (mirrorStraySun()) {
+        s_bidx.size = s_bdata.size = 0;
+        s_bcount = 0;
+        return;
+    }
+    float skyKeep[12];
+    uint32_t* skyMtx = nullptr;
+    if (mirrorActive() && twoDCameraPart()) {
+        skyMtx = &g.xfMem[(g.xfReg[XFR_MATIDX_A] & 63) * 4];
+        memcpy(skyKeep, skyMtx, 48);
+        const float k[3] = {skyKeep[0], skyKeep[5], skyKeep[10]};  // its scale
+        float m[12];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) m[r * 4 + c] = s_mirrorView[r * 4 + c] * k[c];
+            m[r * 4 + 3] = 0.0f;
+        }
+        memcpy(skyMtx, m, 48);
+        s_xfDirty = true;
     }
     GxTimer timer;
     GxTimer tf(&g_flushSeconds);
@@ -2506,13 +2624,21 @@ void flushBatch() {
     size_t vOff = pc[np - 2].at, iOff = pc[np - 1].at;
     GLenum mode = s_bclass == PRIM_TRIS ? GL_TRIANGLES : s_bclass == PRIM_LINES ? GL_LINES : GL_POINTS;
     float st[4];
+    float tst[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // u_texSt: a mirror's picture read in 3D
+    int mirMode = 0;  // u_mir: a mirror's picture drawn (1) or read (2) in the VR modes
     uint32_t copies = 0;  // maps that sample EFB copies
+    uint32_t screens = 0;  // those that are not a mirror's picture
     VrDraw vr = VR_NONE;
     if (s_stereoOn) {
         for (int m = 0; m < 8; m++)
-            if ((used & (1u << m)) && efbCopyLookup(g.texImage[m], nullptr, nullptr)) copies |= 1u << m;
+            if ((used & (1u << m)) && efbCopyLookup(g.texImage[m], nullptr, nullptr)) {
+                copies |= 1u << m;
+                if (efbCopyIsScreen(g.texImage[m])) screens |= 1u << m;
+            }
         vr = vrClassify(copies != 0);
         if (vr == VR_WORLD && vrTable()) tableAlpha();  // the translucent world's alpha for the mask
+        s_tabWaterPass = false;
+        if (vrTable()) tableWater();  // Mario's water over the room
         // work for a texture in a corner of the eye's EFB (Gelato Beach's mirrors draw the beach in 256x256 there
         // first): its alpha would stay where the world leaves no depth and show it, a rectangle fixed to the
         // head, over the room around the table. Its colour stays, but the mask goes by the alpha there.
@@ -2520,18 +2646,40 @@ void flushBatch() {
             g_glc.cmask[3] = GL_FALSE;
             glColorMask(g_glc.cmask[0], g_glc.cmask[1], g_glc.cmask[2], GL_FALSE);
         }
-        if (vr == VR_NONE) {
+        // work for a texture (a mirror's picture in a corner of the EFB: Bianco Hills' lake) is not shifted per eye: the
+        // water projects it from the world, the same for both eyes, and a shift by depth from Mario's moved the
+        // reflection over the water as the camera turned
+        const float vsx = xff(XFR_VIEWPORT), vcx = xff(XFR_VIEWPORT + 3) - 342.0f;
+        const bool texWork = !(g.xfReg[XFR_PROJ + 6] & 1) &&
+                             (fabsf(fabsf(vsx) * 2.0f - float(EFB_W)) >= 2.0f || fabsf(vcx - float(EFB_W) / 2) >= 2.0f);
+        if (texWork && mirrorActive()) s_mirrorDrawn = true;
+        if (vr == VR_NONE && !texWork) {
             stereoShift(st);
+            if (st[0] != 0.0f && !(g.xfReg[XFR_PROJ + 6] & 1)) s_mainP00 = fabsf(xff(XFR_PROJ));
+            if ((copies & ~screens) && mirrorActive()) memcpy(tst, s_mirrorSt, sizeof tst);  // reads a mirror's picture
+        } else if (vr == VR_NONE) {
+            mirrorShift(st);
+            if (st[0] != 0.0f) memcpy(s_mirrorSt, st, sizeof s_mirrorSt);
         } else {
             st[0] = st[1] = st[2] = st[3] = 0.0f;
         }
         setStereoUniform(sp, st);
+        setTexStUniform(sp, tst);
+        if (mirrorActive()) {
+            if (vr == VR_EYES && texWork) mirMode = 1;
+            else if (vr == VR_WORLD && (copies & ~screens)) mirMode = 2;
+        }
+        setMirUniform(sp, mirMode, 0);
         setImmUniform(sp, vr == VR_WORLD ? 0 : -1);
-        // the world's screen-space copies follow the eye's picture (the 3D's shift or the diorama)
-        setImmTexUniform(sp, copies != 0 && (vr == VR_WORLD || (vr == VR_NONE && st[0] != 0.0f)));
+        // the world's screen-space copies follow the eye's picture (the 3D's shift or the diorama); a mirror's
+        // picture is projected from the world's own points (Bianco Hills' lake: moved to the game camera's ray, it
+        // was smeared in streaks out from the middle of the picture)
+        setImmTexUniform(sp, screens != 0 && (vr == VR_WORLD || (vr == VR_NONE && st[0] != 0.0f)));
     } else {
         if (sp->immId) setImmUniform(sp, -1);
         setImmTexUniform(sp, false);
+        setTexStUniform(sp, tst);
+        setMirUniform(sp, 0, 0);
     }
     if (vr == VR_HUD) {  // once, into the HUD target
         drawToHud(mode, iOff, vOff);
@@ -2552,6 +2700,10 @@ void flushBatch() {
         st[0] = -st[0];
         st[3] = -st[3];
         setStereoUniform(sp, st);
+        tst[0] = -tst[0];
+        tst[3] = -tst[3];
+        setTexStUniform(sp, tst);
+        if (mirMode) setMirUniform(sp, mirMode, 1);
         if (vr == VR_WORLD) setImmUniform(sp, 1);
         glDrawElementsBaseVertex(mode, GLsizei(s_bidx.size), GL_UNSIGNED_INT, reinterpret_cast<const void*>(iOff),
                                  GLint(vOff / s_bstride));
@@ -2588,7 +2740,41 @@ void flushBatch() {
     s_bcount = 0;
     if (traceFile()) {
         traceProbe();
+        if (traceDir()) {  // the EFB at a few points of the 256x256 corner after this draw (the left eye)
+            const GLuint rf = efbReadFbo(false);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, rf);
+            unsigned char px[4];
+            {  // the default position matrix (MATIDX A's low bits)
+                const uint32_t mi = (g.xfReg[XFR_MATIDX_A] & 63) * 4;
+                float m[12];
+                memcpy(m, &g.xfMem[mi], 48);
+                fprintf(traceFile(), "  posmtx%u: %g %g %g %g | %g %g %g %g | %g %g %g %g%c", mi / 4, m[0], m[1], m[2], m[3],
+                        m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], 10);
+            }
+            if (s_mirrorViewSet) {  // the texture matrices of the texgens (MATIDX's tex fields)
+                const uint32_t ma = g.xfReg[XFR_MATIDX_A];
+                for (int t = 0; t < 2; t++) {
+                    const uint32_t ti = (ma >> (6 + 6 * t)) & 63;
+                    float m[12];
+                    memcpy(m, &g.xfMem[ti * 4], 48);
+                    fprintf(traceFile(), "  texmtx%u: %g %g %g %g | %g %g %g %g | %g %g %g %g%c", ti, m[0], m[1], m[2], m[3],
+                            m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], 10);
+                }
+            }
+            fprintf(traceFile(), "  efb after:");
+            const int pts[5][2] = {{128, 128}, {64, 64}, {192, 64}, {64, 192}, {192, 192}};
+            for (const auto& pt : pts) {
+                glReadPixels(int(float(pt[0]) * s_scale), int(float(pt[1]) * s_scale), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                fprintf(traceFile(), " (%d,%d)=%02X%02X%02X%02X", pt[0], pt[1], px[0], px[1], px[2], px[3]);
+            }
+            fprintf(traceFile(), "%c", 10);
+            glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
+        }
         glcInvalidate();
+    }
+    if (skyMtx) {  // the game's matrix back
+        memcpy(skyMtx, skyKeep, 48);
+        s_xfDirty = true;
     }
 }
 
@@ -2936,7 +3122,11 @@ static void copyEfb(uint32_t ctrl) {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         }
         uint32_t mode = fmt | (intensity ? 16u : 0u) | (zcopy ? 32u : 0u);
-        efbCopyRegister(dest, tex, ow, oh, mode);
+        // only a mirror's picture (drawn into a part of the EFB on a stage with a mirror) is read as one: the goop's
+        // map and other work for textures stay as they were (Ricco Harbor's goop showed only from one place)
+        efbCopyRegister(dest, tex, ow, oh, mode,
+                        !(s_mirrorDrawn && !zcopy && !intensity && float(w) < 0.75f * float(EFB_W)));
+        s_mirrorDrawn = false;
         efbReadFbo(zcopy);  // s_efbColor (s_efbDepth for a depth copy), sampled below, hold the current EFB
         glBindFramebuffer(GL_FRAMEBUFFER, s_tmpFbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
@@ -2959,6 +3149,20 @@ static void copyEfb(uint32_t ctrl) {
         glBindVertexArray(s_copyVao);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glBindVertexArray(s_vao);
+        if (traceFile() && traceDir()) {  // the traced frame's copies as pictures (copy_<n>.pam, RGBA, bottom row first)
+            static int s_copyNo = 0;
+            char path[1024];
+            snprintf(path, sizeof path, "%s/copy_%d.pam", traceDir(), s_copyNo);
+            fprintf(traceFile(), "# copy picture %s %dx%d\n", path, ow, oh);
+            s_copyNo++;
+            std::vector<unsigned char> px(size_t(ow) * size_t(oh) * 4);
+            glReadPixels(0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            if (FILE* pf = fopen(path, "wb")) {
+                fprintf(pf, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", ow, oh);
+                fwrite(px.data(), 1, px.size(), pf);
+                fclose(pf);
+            }
+        }
         s_stats.efbCopies++;
         // R8 copies are the game's shared pollution map: Mario and NPCs
         // inspect its CPU bytes even with optional copy readbacks disabled.

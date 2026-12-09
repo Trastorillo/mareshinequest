@@ -1,0 +1,22 @@
+Reason: port (Mareshine Quest): the boats (Delfino Plaza, Ricco Harbor) request no shadow; in VR it showed through buildings in one eye.
+--- a/src/Enemy/fruitsboat.cpp
++++ b/src/Enemy/fruitsboat.cpp
+@@ -508,6 +508,10 @@
+ 	if (checkLiveFlag(LIVE_FLAG_DEAD | LIVE_FLAG_HIDDEN | LIVE_FLAG_UNK8))
+ 		return;
+ 
++	// Mareshine (Quest): no shadow under the boats. In the eyes it showed
++	// through the buildings and the piers (a dark box, one eye), with the
++	// shadow volumes' clearing box drawn by its far faces only.
++#ifndef TARGET_PC
+ 	if (!checkLiveFlag(LIVE_FLAG_UNK200 | LIVE_FLAG_CLIPPED_OUT)
+ 	    || checkLiveFlag(LIVE_FLAG_UNK400)) {
+ 		TCircleShadowRequest request;
+@@ -523,6 +527,7 @@
+ 		else
+ 			gpBindShadowManager->request(request, getActorType());
+ 	}
++#endif
+ 
+ 	if (!checkLiveFlag(LIVE_FLAG_UNK200 | LIVE_FLAG_CLIPPED_OUT)
+ 	    && !checkActorType(ACTOR_TYPE_UNK40000000)) {

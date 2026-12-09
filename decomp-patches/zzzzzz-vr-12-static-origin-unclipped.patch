@@ -1,0 +1,18 @@
+Reason: port (Mareshine Quest): the static objects' draw distance (SMS_STATIC_DRAW_DISTANCE, shortened by the adaptive draw distance) leaves out objects at the world's origin, whose model is placed in the level's own coordinates: Ricco Harbor's sea, its oily water (SeaIndirect) and its sparkles went as the camera moved away from the middle of the harbour.
+--- a/src/Map/MapStaticObject.cpp
++++ b/src/Map/MapStaticObject.cpp
+@@ -210,7 +210,14 @@
+ void TMapStaticObj::perform(u32 cue, JDrama::TGraphics* graphics)
+ {
+ 	if ((cue & CUE_ENTRY) && gpCamera != nullptr) {
+ 		float maxDistSq = SMS_GetStaticObjDrawDistSq();
++#ifdef TARGET_PC
++		// Mareshine (Quest): an object left at the world's origin (the sea,
++		// SeaIndirect) has its model in the level's coordinates and covers
++		// the level: its distance says nothing, it is always drawn
++		if (mPosition.x == 0.0f && mPosition.y == 0.0f && mPosition.z == 0.0f)
++			maxDistSq = 0.0f;
++#endif
+ 		if (maxDistSq > 0.0f) {
+ 			float dx = mPosition.x - gpCamera->unk124.x;
+ 			float dy = mPosition.y - gpCamera->unk124.y;

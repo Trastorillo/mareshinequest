@@ -85,6 +85,10 @@ uniform vec4 u_stereo;
 uniform mat4 u_imm;
 uniform mat4 u_tab;
 uniform int u_immTex;
+uniform vec4 u_texSt;
+uniform int u_mir;
+uniform mat4 u_mirPass;
+uniform mat4 u_mirTex;
 uniform vec4 u_vp[2];
 uniform vec2 u_efb;
 uniform vec4 u_chan[4];
@@ -118,6 +122,10 @@ uniform vec4 u_stereo;
 uniform mat4 u_imm;
 uniform mat4 u_tab;
 uniform int u_immTex;
+uniform vec4 u_texSt;
+uniform int u_mir;
+uniform mat4 u_mirPass;
+uniform mat4 u_mirTex;
 uniform vec4 u_vp[2];
 uniform vec2 u_efb;
 uniform vec4 u_chan[4];
@@ -201,6 +209,8 @@ static std::string genVS(const ShaderKey& k) {
          "  }\n"
          // stereoscopic 3D: this eye's shift, in viewport widths (0 without it)
          // (linear in clip space, so a triangle stays flat: no clamp of near points, which bent the ground)
+         // a mirror's picture in the VR modes: drawn from the eye reflected in the mirror (gx_vr.h)
+         "  if (u_mir == 1) { vec4 c = u_mirPass * vec4(vpos, 1.0); clip = vec4(c.x, c.y, 0.5 * (c.z - c.w), c.w); }\n"
          "  clip.x += u_stereo.x * (clip.w - u_stereo.y) + u_stereo.w * clip.w;\n"
          // viewport in EFB pixels, then to GL clip space over the whole EFB (row 0 = EFB top)
          "  gl_Position.x = ((u_vp[1].x - 342.0) * clip.w + u_vp[0].x * clip.x) * (2.0 / u_efb.x) - clip.w;\n"
@@ -297,6 +307,11 @@ static std::string genVS(const ShaderKey& k) {
                      "  { vec4 sv = %s; int tm = int(%s) * 4; vec3 t = vec3(dot(R4(tm), sv), dot(R4(tm + 4), sv), %s);\n",
                      src.c_str(), mi[i], proj ? "dot(R4(tm + 8), sv)" : "1.0");
             s += buf;
+            // a mirror's picture (projected from the position) in 3D: moved per eye like the mirror's own drawing
+            if (proj && row == 0) s += "    t.x += 0.5 * (u_texSt.x * (t.z - u_texSt.y) + u_texSt.w * t.z);\n";
+            // the VR modes: where the eye's own mirror picture has this point
+            if (proj && row == 0)
+                s += "    if (u_mir == 2) { vec4 c = u_mirTex * vec4(vpos, 1.0); t = vec3(0.5 * (c.x + c.w), 0.5 * (c.w - c.y), c.w); }\n";
         } else if (type == 1) {
             // emboss: offset of the source coordinate (approximated as the source itself)
             snprintf(buf, sizeof buf, "  { vec3 t = v_tc%u;\n", embSrc < i ? embSrc : 0);
@@ -681,8 +696,9 @@ struct ShaderCacheEntryHeader {
 // 5: fog uses fragment window depth.
 // 6: GLES fragment shaders take the sampler LOD bias as a uniform.
 // Quest: 3D (u_stereo), immersive VR (u_imm, u_immTex), linear stereo; 13 on 1.4.4; 14 the tabletop (u_tab);
-// 15 the tabletop's bubble (v_tab.w) and its alpha fading at the edges; 16 the window's pop-out (v_tab.w 3).
-static const uint32_t kShaderCacheVersion = 16;
+// 15 the tabletop's bubble (v_tab.w) and its alpha fading at the edges; 16 the window's pop-out (v_tab.w 3);
+// 17 mirrors in 3D (u_texSt); 18 mirrors from the eyes (u_mir).
+static const uint32_t kShaderCacheVersion = 18;
 
 // The cache file is shared with the launcher's background compile
 // (GXPC_PrecompileShaders, another process): readers take a shared lock,
@@ -739,6 +755,12 @@ static void setupProgramUniforms(GLuint p, ShaderProgram& sp) {
     sp.tabOff = -1;
     sp.uImmTex = glGetUniformLocation(p, "u_immTex");
     sp.immTex = 0;
+    sp.uTexSt = glGetUniformLocation(p, "u_texSt");
+    sp.uMir = glGetUniformLocation(p, "u_mir");
+    sp.uMirPass = glGetUniformLocation(p, "u_mirPass");
+    sp.uMirTex = glGetUniformLocation(p, "u_mirTex");
+    sp.mir = 0;
+    memset(sp.texSt, 0, sizeof(sp.texSt));
     memset(sp.stereo, 0, sizeof(sp.stereo));
 }
 

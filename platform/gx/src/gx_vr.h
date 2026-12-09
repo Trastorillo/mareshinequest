@@ -63,6 +63,11 @@ bool vrTable();
 // at the pop-out's front), and the display copy its mask (in front of the window's plane or not)
 bool vrWindow();
 const float* vrTableMatrix();
+// A mirror in the eyes (VR modes): the game draws a mirror's picture from its own camera, the game camera
+// reflected in the mirror's plane (`view`, 3x4 rows); in the eyes it is drawn from eye `eye` reflected instead.
+// pass: the mirror's drawing's eye clip coordinates (y turned over) from its view space; tex: the same from the
+// game view, for the surface reading the picture. False when not in a VR mode.
+bool vrMirrorMatrices(int eye, const float view[12], float pass[16], float tex[16]);
 // Eye `eye`'s table coordinates from its picture's GL normalized device
 // coordinates (y up from the picture's bottom: the game's picture is upside
 // down in the EFB), and the edges' fade in table units (x, z), for the mask

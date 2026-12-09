@@ -176,7 +176,10 @@ void textureInvalidateAll();
 void textureInvalidateRange(const void* p, uint32_t size);
 void textureShutdown();
 unsigned efbCopyLookup(const void* addr, int* w, int* h);
-void efbCopyRegister(const void* addr, unsigned tex, int w, int h, uint32_t fmt);
+// screen: the copy takes most of the EFB's width (the water's picture of the screen); a mirror's camera draws its
+// own picture in a corner (Bianco Hills' lake, Gelato Beach's mirrors), projected from the world, not the screen
+void efbCopyRegister(const void* addr, unsigned tex, int w, int h, uint32_t fmt, bool screen = true);
+bool efbCopyIsScreen(const void* addr);
 void efbCopySetBytes(const void* addr, uint32_t bytes);
 // Stereoscopic 3D (Meta Quest): the right eye's texture for the EFB copy at
 // addr (w x h), made or resized as needed; 0 when there is no copy there.
@@ -248,11 +251,13 @@ struct ShaderProgram {
     unsigned prog;
     int id;  // creation order; SMS_GX_DUMP_SHADERS=dir writes dir/prog<id>.vs/.fs
     int uTevReg, uKonst, uTexScale, uAlphaRef, uFog, uFogColor, uIndMtx, uTexSize, uEfb,
-        uProj, uViewport, uAmbMat, uDstAlpha, uLodBias, uLineWidth, uStereo, uImm, uImmTex, uTab;
+        uProj, uViewport, uAmbMat, uDstAlpha, uLodBias, uLineWidth, uStereo, uImm, uImmTex, uTab, uTexSt, uMir, uMirPass, uMirTex;
     mutable float stereo[4];   // u_stereo as last set
     mutable unsigned immId;    // u_imm as last set: vrDrawMatrix's id, 0 for zero
     mutable int tabOff;        // u_tab as last set: 1 zero for a draw the window does not cut (the birds)
     mutable int immTex;        // u_immTex as last set
+    mutable float texSt[4];    // u_texSt as last set
+    mutable int mir;           // u_mir as last set
     mutable UniformCache uc;
 };
 bool pixelMetricShader();
