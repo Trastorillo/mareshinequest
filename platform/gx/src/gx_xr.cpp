@@ -1686,19 +1686,25 @@ void placeGrips(bool gripL, bool gripR, float trigL, float trigR, XrVector2f sti
 // (from the head to Mario's anchor, flat: not the head's turning, which would swing it with every look around).
 void tableStick(SmsXrPad& p) {
     Xr& x = s_xr;
-    if (modeOf(x.vr) != kModeTable || (!p.stickX && !p.stickY) || !x.viewSpace) return;
+    // 2.2: the immersive world turned by the grips too (its anchor, Mario, where the player is going)
+    const Mode m = x.nextImmersive ? modeOf(x.vr) : kModeScreen;
+    if ((m != kModeTable && m != kModeImmersive) || (!p.stickX && !p.stickY) || !x.viewSpace) return;
     const XrTime time = x.gameTime;
     if (!time) return;
     XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
     if (XR_FAILED(xrLocateSpace(x.viewSpace, x.space, time, &head)) ||
         !(head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
         return;
-    const XrPosef place = placeOf(x.vr, kModeTable);
+    const XrPosef place = placeOf(x.vr, m);
     const float dx = place.position.x - head.pose.position.x, dz = place.position.z - head.pose.position.z;
-    if (dx * dx + dz * dz < 1e-4f) return;
     float tableYaw = 0.0f, pitch = 0.0f;
     yawPitchOf(place.orientation, &tableYaw, &pitch);
-    const float a = atan2f(-dx, -dz) - tableYaw;  // the player's way, from the table's forward (to the left)
+    // the player's way, from the world's forward (to the left): toward the table, or the immersive anchor; with the
+    // anchor about the player (immersive, nearer than 30 cm), the room's forward
+    float a;
+    if (dx * dx + dz * dz >= (m == kModeImmersive ? 0.09f : 1e-4f)) a = atan2f(-dx, -dz) - tableYaw;
+    else if (m == kModeImmersive) a = -tableYaw;
+    else return;
     const float sx = float(p.stickX), sy = float(p.stickY), ca = cosf(a), sa = sinf(a);
     p.stickX = int(clampf(sx * ca - sy * sa, -100.0f, 100.0f) + (sx * ca - sy * sa < 0 ? -0.5f : 0.5f));
     p.stickY = int(clampf(sx * sa + sy * ca, -100.0f, 100.0f) + (sx * sa + sy * ca < 0 ? -0.5f : 0.5f));
