@@ -21,6 +21,7 @@
 #include "gl_funcs.h"
 #include "gx_glcache.h"
 #include "gx_vr.h"
+#include "ui_canvas.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -306,6 +307,15 @@ struct Xr {
     bool frameTried = false;
     int activeHand = 1;
     bool trigWas[2] = {true, true};
+    // 2.1: the update letter (cardLayers): its picture, the line drawn into it, where it was shown, the press's bump;
+    // the right trigger on it (the game thread's)
+    XrSwapchain cardSwapchain = XR_NULL_HANDLE;
+    bool cardTried = false;
+    std::string cardDrawn;
+    XrPosef cardPose{{0, 0, 0, 1}, {0, 0, 0}};
+    XrExtent2Df cardSize{0.0f, 0.0f};
+    double cardBumpAt = -10.0;
+    bool cardTrigWas = true, cardTrigHold = false;
     XrTime inputTime = 0;
     SmsXrPad pad{};
     int rumbleNow = 0;
@@ -572,6 +582,13 @@ struct PanelInput {
 PanelInput s_panelIn;
 std::atomic_bool s_panelToggle{false};  // left grip + Y (the game thread's), for the XR thread
 std::atomic_bool s_panelOpen{false};    // the XR thread's: the controllers are the panel's
+// 2.1: the update letter (Updates.java, after WakerQuest's): its kind ("" none, "new", "download", "ready",
+// "permission", "error") and the line under "Update", set from Java; the right trigger's presses on it, taken by Java
+std::mutex s_cardLock;
+std::string s_cardKind, s_cardLine;
+std::atomic_bool s_cardPress{false};  // the game thread's: a press on the letter, for Java
+std::atomic_bool s_cardAimed{false};  // the XR thread's: the right hand's ray is on the letter
+std::atomic_bool s_cardBump{false};   // the game thread's press, for the XR thread's tick and bump
 
 double monotonicSeconds();
 
@@ -1737,7 +1754,21 @@ void updateInput() {
             s_xr.afterPanel = false;
         }
     }
-    placeGrips(gripL, gripR, trigL, trigR, c, dt, p);
+    // 2.1: the right trigger on the update letter is the letter's, not the game's (held until let go)
+    {
+        const bool down = trigR > (s_xr.cardTrigWas ? 0.4f : 0.6f);
+        if (down && !s_xr.cardTrigWas && s_cardAimed && !gripR) {
+            s_xr.cardTrigHold = true;
+            s_cardPress = true;
+            s_cardBump = true;
+            logmsg("update letter: pressed");
+        }
+        s_xr.cardTrigWas = down;
+        if (s_xr.cardTrigHold && trigR < 0.2f) s_xr.cardTrigHold = false;
+    }
+    const bool cardTrig = s_xr.cardTrigHold || s_cardAimed;
+    if (cardTrig) p.triggerRight = 0;
+    placeGrips(gripL, gripR, trigL, cardTrig ? 0.0f : trigR, c, dt, p);
     tableStick(p);
     s_xr.pad = p;
 }
@@ -2235,6 +2266,156 @@ int panelLayers(XrCompositionLayerQuad* out) {
     return n;
 }
 
+// ---- 2.1: the update letter ---------------------------------------------------------------------------------------
+// After WakerQuest's: when Updates.java finds a newer version on GitHub as the game starts, a letter (a sheet of paper
+// and a wax seal, drawn here) is pinned at the top right corner of the screen or the window, "Update" on it and the
+// version; the right hand's laser and its trigger on it download it (the percentage on the letter) and install it
+// (Android's installer asks; the saves and the settings stay). None on the tabletop or in the immersive world, nor with
+// the panel open.
+
+const float kCardW = 0.30f;  // m across, on a 1.2 m wide screen or window (smaller ones: their share)
+const int kCardTexW = 512, kCardTexH = 340;
+
+// The letter's picture into its swapchain, again only when its line changes. False: none to show.
+bool drawCard(const std::string& line) {
+    Xr& x = s_xr;
+    if (!x.cardSwapchain) {
+        if (x.cardTried) return false;
+        x.cardTried = true;
+        XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        sc.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
+                        XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+        sc.format = x.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+        sc.sampleCount = 1;
+        sc.width = kCardTexW;
+        sc.height = kCardTexH;
+        sc.faceCount = 1;
+        sc.arraySize = 1;
+        sc.mipCount = 1;
+        if (!ok(xrCreateSwapchain(x.session, &sc, &x.cardSwapchain), "xrCreateSwapchain (update letter)")) {
+            x.cardSwapchain = XR_NULL_HANDLE;
+            return false;
+        }
+        x.cardDrawn.clear();
+    }
+    if (line == x.cardDrawn) return true;
+    ui::initFonts();
+    ui::Canvas c;
+    c.init(kCardTexW, kCardTexH);
+    const float W = kCardTexW, H = kCardTexH;
+    // a soft shadow, the paper, a darker rim, the fold's line, the wax seal at the top
+    c.roundRect(10, 14, W - 4, H - 2, 18, ui::rgb(0, 0, 0, 0.30f));
+    c.roundRect(4, 4, W - 10, H - 12, 16, ui::rgb(196, 170, 120));
+    c.roundRect(10, 10, W - 16, H - 18, 12, ui::rgb(244, 232, 200));
+    c.roundRect(30, 96, W - 36, 99, 1.5f, ui::rgb(200, 180, 140, 0.8f));
+    c.circle(W * 0.5f - 3, 52, 34, ui::rgb(120, 22, 26));
+    c.circle(W * 0.5f - 3, 52, 26, ui::rgb(168, 36, 40));
+    c.circle(W * 0.5f - 3, 52, 9, ui::rgb(120, 22, 26));
+    c.text(W * 0.5f - 3, 200, ui::kFontLarge, "Update", ui::rgb(70, 46, 24), 1);
+    c.text(W * 0.5f - 3, 268, ui::kFontSmall, line.c_str(), ui::rgb(96, 70, 40), 1);
+    uint32_t n = 0;
+    xrEnumerateSwapchainImages(x.cardSwapchain, 0, &n, nullptr);
+    std::vector<XrSwapchainImageOpenGLESKHR> images(n, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    xrEnumerateSwapchainImages(x.cardSwapchain, n, &n, (XrSwapchainImageBaseHeader*)images.data());
+    uint32_t idx = 0;
+    XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = XR_INFINITE_DURATION;
+    if (n == 0 || XR_FAILED(xrAcquireSwapchainImage(x.cardSwapchain, &acq, &idx))) return !x.cardDrawn.empty();
+    if (XR_SUCCEEDED(xrWaitSwapchainImage(x.cardSwapchain, &wait))) {
+        std::vector<uint32_t> flipped(c.px.size());
+        for (int y = 0; y < kCardTexH; y++)  // GL's row 0 is the bottom one
+            memcpy(&flipped[size_t(y) * kCardTexW], &c.px[size_t(kCardTexH - 1 - y) * kCardTexW], kCardTexW * 4);
+        glBindTexture(GL_TEXTURE_2D, images[idx].image);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kCardTexW, kCardTexH, GL_RGBA, GL_UNSIGNED_BYTE, flipped.data());
+        glBindTexture(GL_TEXTURE_2D, 0);
+        x.cardDrawn = line;
+    }
+    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    xrReleaseSwapchainImage(x.cardSwapchain, &rel);
+    return !x.cardDrawn.empty();
+}
+
+// Where the ray from o along d meets the quad (pose, size; its face toward +z): its distance, or 0.
+float rayOnQuad(XrVector3f o, XrVector3f d, const XrPosef& pose, XrExtent2Df size) {
+    const XrQuaternionf inv{-pose.orientation.x, -pose.orientation.y, -pose.orientation.z, pose.orientation.w};
+    const XrVector3f lo = qrot(inv, vsub(o, pose.position)), ld = qrot(inv, d);
+    if (ld.z >= -1e-4f || lo.z <= 0.0f) return 0.0f;
+    const float t = -lo.z / ld.z;
+    const float hx = lo.x + ld.x * t, hy = lo.y + ld.y * t;
+    return fabsf(hx) <= 0.5f * size.width && fabsf(hy) <= 0.5f * size.height ? t : 0.0f;
+}
+
+// The letter for this headset frame at the corner `at` (the frame's orientation; `width`: the screen's or the
+// window's), the right hand's ray when it is on it. Returns the layers written (at most 2).
+int cardLayers(bool show, const XrPosef& at, float width, XrCompositionLayerQuad* out) {
+    Xr& x = s_xr;
+    std::string kind, line;
+    {
+        std::lock_guard<std::mutex> lk(s_cardLock);
+        kind = s_cardKind;
+        line = s_cardLine;
+    }
+    if (!show || kind.empty() || panel::isOpen() || !drawCard(line)) {
+        s_cardAimed = false;
+        return 0;
+    }
+    const double now = monotonicSeconds();
+    if (s_cardBump.exchange(false)) {
+        x.cardBumpAt = now;
+        if (x.rumble) {
+            XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
+            hi.action = x.rumble;
+            hi.subactionPath = x.hands[1];
+            XrHapticVibration v{XR_TYPE_HAPTIC_VIBRATION};
+            v.amplitude = 0.5f;
+            v.duration = 15000000;  // 15 ms: a tick
+            v.frequency = XR_FREQUENCY_UNSPECIFIED;
+            xrApplyHapticFeedback(x.session, &hi, (const XrHapticBaseHeader*)&v);
+        }
+    }
+    // pinned at an angle, swaying a little; a small bump when pressed
+    const float press = std::min(std::max(1.0f - float(now - x.cardBumpAt) / 0.25f, 0.0f), 1.0f);
+    const float roll = (-7.0f + 1.5f * sinf(float(fmod(now, 1000.0)) * 2.2f)) * 0.0174532925f;
+    const float w = kCardW * std::min(1.0f, width / 1.2f) * (1.0f + 0.06f * press);
+    XrCompositionLayerQuad& q = out[0];
+    q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    q.space = x.space;
+    q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    q.subImage.swapchain = x.cardSwapchain;
+    q.subImage.imageRect = {{0, 0}, {kCardTexW, kCardTexH}};
+    q.pose.orientation = qmul(at.orientation, {0.0f, 0.0f, sinf(0.5f * roll), cosf(0.5f * roll)});
+    q.pose.position = at.position;
+    q.size = {w, w * float(kCardTexH) / float(kCardTexW)};
+    x.cardPose = q.pose;
+    x.cardSize = q.size;
+    int layers = 1;
+    // the right hand's ray on it
+    const XrTime time = x.frame.predictedDisplayTime;
+    XrSpaceLocation aim{XR_TYPE_SPACE_LOCATION};
+    float t = 0.0f;
+    XrVector3f o{}, d{};
+    if (x.aimSpaces[1] && XR_SUCCEEDED(xrLocateSpace(x.aimSpaces[1], x.space, time, &aim)) &&
+        (aim.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
+        (aim.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+        o = aim.pose.position;
+        d = vnorm(qrot(aim.pose.orientation, {0.0f, 0.0f, -1.0f}));
+        t = rayOnQuad(o, d, x.cardPose, x.cardSize);
+    }
+    s_cardAimed = t > 0.0f;
+    if (t > 0.0f) {
+        if (!x.raySwapchain) x.raySwapchain = makeStaticTexture(256, 16, 1);
+        XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+        const bool headValid = x.viewSpace && XR_SUCCEEDED(xrLocateSpace(x.viewSpace, x.space, time, &head)) &&
+                               (head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT);
+        if (x.raySwapchain)
+            rayLayer(o, d, t, headValid ? head.pose.position : XrVector3f{0.0f, 0.0f, 0.0f}, &out[layers++]);
+    }
+    return layers;
+}
+
 // The XR thread: one headset frame.
 void threadFrame() {
     Thread& t = s_t;
@@ -2284,6 +2465,11 @@ void threadFrame() {
     XrCompositionLayerQuad hud{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad extra[8];  // the window's frame, the panel, its ray and cursor
     int extraCount = 0;
+    // 2.1: the update letter at the top right corner of the window or the screen (cardAt's orientation is theirs)
+    XrCompositionLayerQuad cardQuads[2];
+    bool cardShow = false;
+    XrPosef cardAt{{0, 0, 0, 1}, {0, 0, 0}};
+    float cardWidth = 1.2f;
     const XrCompositionLayerBaseHeader* layers[16];
     uint32_t layerCount = 0;
     XrCompositionLayerPassthroughFB room{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
@@ -2361,6 +2547,14 @@ void threadFrame() {
             extraCount += bars;
         }
         layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&proj;
+        if (cur->window) {  // the letter half off the frame's top right corner, over the top bar
+            const float k = std::min(1.0f, winHalf[0] / 0.6f);
+            const float top = winHalf[1] + 0.025f * 2.0f * winHalf[0];
+            cardShow = true;
+            cardWidth = 2.0f * winHalf[0];
+            cardAt.orientation = winPose.orientation;
+            cardAt.position = vadd(winPose.position, qrot(winPose.orientation, {winHalf[0] - 0.10f * k, top - 0.02f, 0.012f}));
+        }
         if (cur->hasHud && t.hudValid) {  // the HUD and menus on a panel before you, a little low
             hud.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             hud.space = x.space;
@@ -2403,6 +2597,19 @@ void threadFrame() {
             quad.next = &screenSs[eye];
         }
         layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&quad;
+        if (eye == 0) {  // the letter at the screen's top right corner
+            const float k = std::min(1.0f, vr.width / 1.2f);
+            cardShow = true;
+            cardWidth = vr.width;
+            cardAt.orientation = quad.pose.orientation;
+            cardAt.position = vadd(quad.pose.position, qrot(quad.pose.orientation, {0.5f * quad.size.width - 0.10f * k,
+                                                                                    0.5f * quad.size.height - 0.02f, 0.012f}));
+        }
+    }
+    {
+        const int cl = cardLayers(cardShow, cardAt, cardWidth, cardQuads);
+        for (int i = 0; i < cl && layerCount < 16; i++)
+            layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&cardQuads[i];
     }
     const int panelFirst = extraCount;
     extraCount += panelLayers(&extra[extraCount]);
@@ -2806,6 +3013,25 @@ void xrRumble(int strength) {
 }
 
 }  // namespace gx
+
+// 2.1: the update letter's state, from Updates.java (any thread), and its presses, taken by it
+extern "C" JNIEXPORT void JNICALL Java_io_github_them3dium_mareshine_Updates_nativeUpdateState(JNIEnv* env, jclass,
+                                                                                               jstring kind, jstring line) {
+    auto str = [env](jstring j) {
+        std::string out;
+        if (!j) return out;
+        const char* c = env->GetStringUTFChars(j, nullptr);
+        if (c) out = c, env->ReleaseStringUTFChars(j, c);
+        return out;
+    };
+    std::lock_guard<std::mutex> lk(gx::s_cardLock);
+    gx::s_cardKind = str(kind);
+    gx::s_cardLine = str(line);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_them3dium_mareshine_Updates_nativeUpdateTakePress(JNIEnv*, jclass) {
+    return gx::s_cardPress.exchange(false) ? JNI_TRUE : JNI_FALSE;
+}
 
 extern "C" int sms_gx_xr_pad(struct SmsXrPad* out) {
     if (!gx::s_xr.active || !gx::s_xr.focused) return 0;

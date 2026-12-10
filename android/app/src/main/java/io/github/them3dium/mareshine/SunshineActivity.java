@@ -115,6 +115,7 @@ public class SunshineActivity extends SDLActivity {
         CrashLog.install(this);
         super.onCreate(savedInstanceState);
         mAchKnown = Achievements.unlockedIds(this); // what the banner does not announce again
+        Updates.check(this); // GitHub once; a newer version: the update letter in the headset (gx_xr.cpp)
 
         String[] args = getArguments();
         if (args.length == 0) {

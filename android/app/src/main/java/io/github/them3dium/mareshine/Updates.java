@@ -2,17 +2,16 @@ package io.github.them3dium.mareshine;
 
 import static io.github.them3dium.mareshine.L.t;
 
-import android.app.Activity;
-import android.app.Dialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
-import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -21,115 +20,208 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-// Updates from the project's GitHub releases: when the launcher opens, the latest release is looked up
-// (api.github.com, no account); when its version is newer than this app's and it carries an APK, a dialog offers it.
-// "Update" downloads the APK into the app's cache and hands it to the package installer, which asks the player to
-// confirm (the saves stay: it is an update, not a new install). "Skip this version" is remembered until a newer one.
+// Updates from the project's GitHub releases, in the game (after WakerQuest's update letter): when the game starts the
+// latest release is looked up once (api.github.com, no account, nothing of the player sent). When its version is newer
+// than this app's and it carries an APK, a letter is pinned at the top right corner of the screen or the window in the
+// headset (gx_xr.cpp, the update card), "Update" and the version on it. The right hand's laser and its trigger on it
+// download the APK into the app's cache (its percentage on the letter), check it (its size, this package, a higher
+// versionCode) and hand it to the package installer, which asks the player to confirm (the saves stay: an update).
+// The letter's state goes to the native side as a kind and a line (nativeUpdateState); its presses come back
+// (nativeUpdateTakePress), polled while a letter is shown.
+//   kinds: "" none; "new"; "download"; "ready" (downloaded, being installed); "permission" (install unknown apps
+//   not allowed yet: its settings page opened); "error" (download, check or install failed: press again).
 final class Updates {
     private static final String TAG = "Updates";
     static final String REPO = "Trastorillo/mareshinequest";
     private static final String LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
-    private static final String PREF_SKIP = "update_skip_tag";
+    private static final String APK_NAME = "update.apk";
     private static boolean sChecked;  // once per process
+    private static volatile String sKind = "";
+    private static volatile String sUrl, sVersion;
+    private static volatile long sSize;
+    private static volatile boolean sBusy;
 
     private Updates() {}
 
-    // From the launcher's onCreate: in the background; the dialog on the UI thread if there is something new.
-    static void check(Activity a) {
+    // the letter in the headset (gx_xr.cpp)
+    static native void nativeUpdateState(String kind, String line);
+    static native boolean nativeUpdateTakePress();
+
+    private static void set(String kind, String line) {
+        sKind = kind;
+        Log.i(TAG, "update: " + kind + " " + line);
+        try {
+            nativeUpdateState(kind, line);
+        } catch (UnsatisfiedLinkError e) {
+            Log.w(TAG, "no native side for the update letter");
+        }
+    }
+
+    static File apkFile(Context c) {
+        File dir = c.getExternalCacheDir() != null ? c.getExternalCacheDir() : c.getCacheDir();
+        return new File(dir, APK_NAME);
+    }
+
+    // From the game's onCreate (the native library loaded): in the background.
+    static void check(Context ctx) {
         if (sChecked) return;
         sChecked = true;
-        final Context app = a.getApplicationContext();
+        final Context app = ctx.getApplicationContext();
+        File old = apkFile(app);  // a download left by an earlier run: not kept
+        if (old.isFile() && !old.delete()) Log.w(TAG, "could not delete " + old);
         new Thread(() -> {
             try {
                 JSONObject rel = new JSONObject(get(LATEST));
                 if (rel.optBoolean("draft") || rel.optBoolean("prerelease")) return;
                 final String tag = rel.optString("tag_name", "");
                 final String mine = CrashLog.BuildConfigInfo.version(app);
-                if (compare(tag, mine) <= 0) return;
-                SharedPreferences p = app.getSharedPreferences("sunshine", Context.MODE_PRIVATE);
-                if (tag.equals(p.getString(PREF_SKIP, ""))) return;
-                String url = null;
-                long size = 0;
+                if (compare(tag, mine) <= 0) {
+                    Log.i(TAG, "up to date: " + mine + " (latest " + tag + ")");
+                    return;
+                }
                 JSONArray assets = rel.optJSONArray("assets");
                 for (int i = 0; assets != null && i < assets.length(); i++) {
                     JSONObject as = assets.getJSONObject(i);
                     if (as.optString("name", "").toLowerCase().endsWith(".apk")) {
-                        url = as.optString("browser_download_url", null);
-                        size = as.optLong("size", 0);
+                        sUrl = as.optString("browser_download_url", null);
+                        sSize = as.optLong("size", 0);
                         break;
                     }
                 }
-                if (url == null) return;  // a release without its APK yet
-                final String apkUrl = url;
-                final long apkSize = size;
-                String notes = rel.optString("body", "").trim();
-                if (notes.length() > 900) notes = notes.substring(0, 900) + "…";
-                final String body = notes;
-                a.runOnUiThread(() -> {
-                    if (a.isFinishing() || a.isDestroyed()) return;
-                    offer(a, tag, mine, apkUrl, apkSize, body);
-                });
+                if (sUrl == null || !sUrl.startsWith("https://")) return;  // a release without its APK yet
+                sVersion = version(tag);
+                set("new", t("Version %s", sVersion));
+                pollPresses(app);
             } catch (Exception e) {
                 Log.i(TAG, "no update check: " + e);
             }
         }, "update-check").start();
     }
 
-    private static void offer(Activity a, String tag, String mine, String url, long size, String notes) {
-        String msg = t("Version %s is out (you have %s).", version(tag), mine);
-        if (size > 0) msg += "\n" + t("Download: %d MB.", Math.max(1, size / (1024 * 1024)));
-        if (!notes.isEmpty()) msg += "\n\n" + notes;
-        new DlDialog(a)
-            .setTitle(t("Update available"))
-            .setMessage(msg)
-            .setPositiveButton(t("Update"), (d, w) -> download(a, url, tag))
-            .setNeutralButton(t("Skip this version"), (d, w) ->
-                a.getSharedPreferences("sunshine", Context.MODE_PRIVATE).edit().putString(PREF_SKIP, tag).apply())
-            .setNegativeButton(t("Not now"), null)
-            .create().show();
+    // The letter's presses, while it is up: the next step for its state.
+    private static void pollPresses(Context app) throws InterruptedException {
+        while (true) {
+            Thread.sleep(100);
+            boolean pressed;
+            try {
+                pressed = nativeUpdateTakePress();
+            } catch (UnsatisfiedLinkError e) {
+                return;
+            }
+            if (!pressed || sBusy) continue;
+            String k = sKind;
+            if (k.equals("new") || (k.equals("error") && !apkFile(app).isFile())) {
+                download(app);
+            } else if (k.equals("permission") || k.equals("error") || k.equals("ready")) {
+                install(app);
+            }
+        }
     }
 
-    private static void download(Activity a, String url, String tag) {
-        final Dialog wait = new DlDialog(a).setTitle(t("Update available"))
-            .setMessage(t("Downloading %s…", version(tag))).setCancelable(false).create();
-        wait.show();
-        final Context app = a.getApplicationContext();
-        new Thread(() -> {
-            File apk = new File(app.getExternalCacheDir() != null ? app.getExternalCacheDir() : app.getCacheDir(),
-                                "update.apk");
-            try {
-                HttpURLConnection c = open(url);
-                try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
-                    byte[] buf = new byte[1 << 16];
-                    for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
-                } finally {
-                    c.disconnect();
+    private static void download(Context app) {
+        sBusy = true;
+        File apk = apkFile(app);
+        try {
+            set("download", t("Downloading %d%%", 0));
+            if (apk.exists() && !apk.delete()) throw new IOException("old file");
+            long got = 0, total = sSize;
+            int shown = 0;
+            HttpURLConnection c = open(sUrl);
+            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
+                if (total <= 0) total = c.getContentLengthLong();
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0;) {
+                    out.write(buf, 0, n);
+                    got += n;
+                    int pct = total > 0 ? (int) Math.min(100, got * 100 / total) : 0;
+                    if (pct != shown) {
+                        shown = pct;
+                        set("download", t("Downloading %d%%", pct));
+                    }
                 }
-                install(app, apk);
-                a.runOnUiThread(wait::dismiss);
-            } catch (Exception e) {
-                Log.w(TAG, "update failed", e);
-                a.runOnUiThread(() -> {
-                    wait.dismiss();
-                    Toast.makeText(app, t("The update could not be downloaded."), Toast.LENGTH_LONG).show();
-                });
+            } finally {
+                c.disconnect();
             }
-        }, "update-download").start();
+            String bad = verify(app, apk, got);
+            if (bad != null) throw new IOException(bad);
+            sBusy = false;
+            install(app);  // straight on: the installer asks the player
+        } catch (Exception e) {
+            Log.w(TAG, "update download failed", e);
+            if (!apk.delete()) Log.w(TAG, "could not delete " + apk);
+            set("error", t("Error: press again"));
+        } finally {
+            sBusy = false;
+        }
+    }
+
+    // Why the downloaded APK does not fit (null: it does).
+    private static String verify(Context c, File apk, long got) {
+        if (got <= 0 || apk.length() != got || (sSize > 0 && got != sSize)) return "size";
+        PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+        if (pi == null) return "unreadable";
+        if (!c.getPackageName().equals(pi.packageName)) return "package";
+        long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        if (code <= installedCode(c)) return "version";
+        return null;
+    }
+
+    private static long installedCode(Context c) {
+        try {
+            PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (PackageManager.NameNotFoundException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    // Without "install unknown apps" for this app, its page in the system settings (the letter says to allow it and
+    // press again); with it, a PackageInstaller session (InstallResult starts its confirmation).
+    private static void install(Context app) {
+        File apk = apkFile(app);
+        if (!apk.isFile()) {
+            set("error", t("Error: press again"));
+            return;
+        }
+        if (!app.getPackageManager().canRequestPackageInstalls()) {
+            set("permission", t("Allow installing, then press"));
+            try {
+                Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                      Uri.parse("package:" + app.getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                app.startActivity(i);
+            } catch (Throwable e) {
+                Log.w(TAG, "the unknown apps setting could not be opened", e);
+            }
+            return;
+        }
+        sBusy = true;
+        set("ready", t("Installing..."));
+        try {
+            session(app, apk);
+        } catch (Exception e) {
+            Log.w(TAG, "update install failed", e);
+            set("error", t("Error: press again"));
+        } finally {
+            sBusy = false;
+        }
     }
 
     // The package installer: a session with the APK; it asks the player (InstallResult starts its confirmation).
-    private static void install(Context c, File apk) throws Exception {
+    private static void session(Context c, File apk) throws IOException {
         PackageInstaller pi = c.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         sp.setAppPackageName(c.getPackageName());
+        sp.setSize(apk.length());
         int id = pi.createSession(sp);
         try (PackageInstaller.Session s = pi.openSession(id)) {
-            try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("update.apk", 0, apk.length())) {
+            try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite(APK_NAME, 0, apk.length())) {
                 byte[] buf = new byte[1 << 16];
                 for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
                 s.fsync(out);
@@ -137,6 +229,9 @@ final class Updates {
             Intent i = new Intent(c, InstallResult.class);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             s.commit(PendingIntent.getBroadcast(c, id, i, flags).getIntentSender());
+        } catch (IOException | RuntimeException e) {
+            pi.abandonSession(id);
+            throw e;
         }
     }
 
@@ -148,27 +243,32 @@ final class Updates {
                 Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    c.startActivity(confirm);
+                    try {
+                        c.startActivity(confirm);
+                    } catch (Throwable e) {
+                        set("error", t("Error: press again"));
+                    }
                 }
+            } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                set("ready", t("Version %s", sVersion != null ? sVersion : "?"));  // cancelled: press again
             } else if (status != PackageInstaller.STATUS_SUCCESS) {
                 Log.w(TAG, "install: " + status + " " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
-                if (status != PackageInstaller.STATUS_FAILURE_ABORTED)
-                    Toast.makeText(c, t("The update could not be installed."), Toast.LENGTH_LONG).show();
+                set("error", t("Error: press again"));
             }
         }
     }
 
-    private static HttpURLConnection open(String url) throws Exception {
+    private static HttpURLConnection open(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(8000);
         c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", "mareshinequest-updater");
+        c.setRequestProperty("User-Agent", "mareshinequest-updater");  // generic: nothing of the player
         c.setRequestProperty("Accept", "application/vnd.github+json");
         c.setInstanceFollowRedirects(true);
         return c;
     }
 
-    private static String get(String url) throws Exception {
+    private static String get(String url) throws IOException {
         HttpURLConnection c = open(url);
         try (InputStream in = c.getInputStream()) {
             ByteArrayOutputStream b = new ByteArrayOutputStream();

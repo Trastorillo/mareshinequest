@@ -673,10 +673,8 @@
  "Window": "Ventana",
  "The world at its own scale behind a window in your room with a red frame, like WakerQuest: each eye looks through it from where it is. Both grips take the window (move, turn and tilt it; hands apart or together: its size). Left grip + right stick: the camera (up/down, and sideways forward/back). Right grip + right stick: up/down the world's size, sideways how much comes out of the window toward you. In the headset, L3 (left stick click) opens the settings panel (modes, resolution per mode); R3 is Z (the map). Wins over immersive VR; the tabletop wins over it.": "El mundo a su tamaño tras una ventana en tu habitación con marco rojo, como en WakerQuest: cada ojo mira a través de ella desde donde está. Con los dos grips coges la ventana (moverla, girarla e inclinarla; separando o juntando las manos, su tamaño). Grip izquierdo + stick derecho: la cámara (arriba/abajo, y a los lados adelante/atrás). Grip derecho + stick derecho: arriba/abajo el tamaño del mundo, a los lados cuánto sale de la ventana hacia ti. En las gafas, L3 (clic del stick izquierdo) abre el panel de ajustes (modos, resolución por modo); R3 es la Z (el mapa). Gana a la VR inmersiva; la maqueta gana a la ventana.",
  "The level as a model in your room, like Mario Strikers' tabletop: only the part around Mario is drawn, in a bubble or on a table, its edges fade out, and your room shows around it (passthrough). The HUD hangs over it. Sharper and faster than immersive VR. Cutscenes use the screen. Both grips take it (move and turn it; hands apart or together: its size). Left grip + right stick: up/down and forward/back. Right grip + right stick up/down: the world in it bigger or smaller. Letting go keeps it.": "El nivel como una maqueta en tu habitación, como en Mario Strikers: solo se dibuja la parte alrededor de Mario, en una burbuja o sobre una mesa, sus bordes se desvanecen y alrededor ves tu habitación (passthrough). El HUD flota encima. Más nítido y fluido que el VR inmersivo. Las cinemáticas usan la pantalla. Con los dos grips la coges (moverla y girarla; separando o juntando las manos, su tamaño). Grip izquierdo + stick derecho: arriba/abajo y adelante/atrás. Grip derecho + stick derecho arriba/abajo: el mundo de dentro más grande o más pequeño. Al soltar se queda así.",
- "Update available": "Actualización disponible",
- "Version %s is out (you have %s).": "Ya está la versión %s (tienes la %s).",
- "Download: %d MB.": "Descarga: %d MB.",
- "Skip this version": "Saltar esta versión",
- "The update could not be downloaded.": "No se pudo descargar la actualización.",
- "The update could not be installed.": "No se pudo instalar la actualización."
+ "Downloading %d%%": "Descargando %d%%",
+ "Installing...": "Instalando...",
+ "Allow installing, then press": "Permite instalar y pulsa",
+ "Error: press again": "Error: pulsa otra vez"
 }
