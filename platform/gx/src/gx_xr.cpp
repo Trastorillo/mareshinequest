@@ -298,6 +298,7 @@ struct Xr {
     XrSpace viewSpace = XR_NULL_HANDLE;  // the head (the XR thread's)
     // the grips' adjustment (placeGrips): the mode, one grip (1, moving) or both (2, sizing), and what the hands
     // and the place were when they took hold
+    bool lifting = false;  // 2.2: the right stick raising or lowering the immersive view
     bool adjusting = false, zBlocked = false, grabbed = false, comboWas = false, afterPanel = false;
     int adjustMode = 0, phase = 0;
     XrPosef hand0{{0, 0, 0, 1}, {0, 0, 0}}, place0{{0, 0, 0, 1}, {0, 0, 0}};
@@ -1658,6 +1659,22 @@ void placeGrips(bool gripL, bool gripR, float trigL, float trigR, XrVector2f sti
     } else if (x.adjusting && !gripL && !gripR) {
         x.adjusting = false;
         savePlace(x.adjustMode);
+    }
+    // 2.2: the immersive mode without the grips: the right stick up and down raises and lowers the view (as the left
+    // grip's, half a metre a second), not the game camera's pitch (the diorama keeps only its yaw); kept once let go
+    if (!x.adjusting && m == kModeImmersive) {
+        const float sy = dead(stick.y);
+        if (sy != 0.0f) {
+            vr.dioramaHeight = clampf(vr.dioramaHeight + 0.5f * sy * dt, -3.0f, 3.0f);
+            x.lifting = true;
+        } else if (x.lifting) {
+            x.lifting = false;
+            savePlace(kModeImmersive);
+        }
+        p.substickY = 0;
+    } else if (x.lifting) {
+        x.lifting = false;
+        savePlace(kModeImmersive);
     }
     if (x.adjusting) p.substickX = p.substickY = 0;
     if (x.adjusting && gripL && gripR) p.triggerLeft = p.triggerRight = 0;  // no water while both hands hold
