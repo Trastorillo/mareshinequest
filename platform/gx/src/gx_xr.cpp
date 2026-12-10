@@ -2588,6 +2588,20 @@ void threadFrame() {
         quad.pose.orientation = {sinf(tilt / 2), 0.0f, 0.0f, cosf(tilt / 2)};
         quad.pose.position = {0.0f, vr.height + vr.distance * sinf(tilt), -vr.distance * cosf(tilt)};
         quad.size = {vr.width, vr.width * float(s_scrH) / float(s_scrW)};
+        if (modeOf(vr) == kModeWindow) {
+            // 2.1: the window mode's flat pictures (the movies, the title and the menus) in the window's frame,
+            // where the game is played, not on the far screen over black
+            float half[2];
+            windowHalf(vr, half);
+            quad.pose = placeOf(vr, kModeWindow);
+            quad.size = {2.0f * half[0], 2.0f * half[1]};
+            if (eye == 0) {
+                const int bars = frameLayers(quad.pose, quad.size.width, quad.size.height, &extra[extraCount]);
+                for (int i = 0; i < bars; i++)
+                    layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&extra[extraCount + i];
+                extraCount += bars;
+            }
+        }
         // Meta's supersampling filter, as GalaxyQuest's screen: against the flicker of more texels than the
         // display has pixels for the screen
         static XrCompositionLayerSettingsFB screenSs[2] = {{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB},

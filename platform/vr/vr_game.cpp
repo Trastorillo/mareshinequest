@@ -43,8 +43,20 @@ extern "C" void port_vr_game_frame(void)
 	GXPC_SetStereoFocus(depth > -1e30f && depth < 1e30f ? depth : 0.0f); // 0 for NaN too
 
 	// the view matrix is read where it is (CPolarSubCamera::perform makes it
-	// in the camera's movement, before the frame is drawn); demos draw from
-	// their own cameras
-	const bool ok = gpCamera && gpMarioPos && !gpCamera->isDemoCamera();
-	GXPC_SetVrScene(ok ? &gpCamera->getUnk1EC()[0][0] : 0, ok ? &gpMarioPos->x : 0, ok);
+	// in the camera's movement, before the frame is drawn). 2.1: a demo's
+	// camera (the level's fly-over, a Shine, a cutscene in the game's engine)
+	// draws with the same matrix (updateDemoCamera_ makes it from its eye and
+	// the point it looks at): the VR modes stay, following that point instead
+	// of Mario, who may be far off or out of the shot
+	static float s_demoFocus[3];
+	const bool ok = gpCamera && gpMarioPos;
+	const float* focus = ok ? &gpMarioPos->x : 0;
+	if (ok && gpCamera->isDemoCamera()) {
+		const Vec& at = gpCamera->getUnk148Vec();
+		s_demoFocus[0] = at.x;
+		s_demoFocus[1] = at.y;
+		s_demoFocus[2] = at.z;
+		focus = s_demoFocus;
+	}
+	GXPC_SetVrScene(ok ? &gpCamera->getUnk1EC()[0][0] : 0, focus, ok);
 }
