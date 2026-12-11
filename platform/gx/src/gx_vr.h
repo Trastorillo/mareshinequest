@@ -33,6 +33,9 @@ struct VrParams {
     // popout toward the player, winHalfH up and down); what is behind it is cut by its frame (gx_xr's mask)
     bool window = false;
     float winHalfW = 0.6f, winHalfH = 0.34f, popout = 0.3f;
+    // 2.3.2: the world also turns with the game camera's pitch (up and down about Mario), not only its yaw: the
+    // right stick's up and down left to the game's own camera (the panel's Mandos tab)
+    bool followPitch = false;
 };
 
 // The frame loop (gx_xr), at each present: whether the diorama is wanted,
@@ -49,6 +52,8 @@ void vrFrame(double dt);
 // 2.3: the right hand's ray in stage space (gx_xr's input, every game frame; valid false: none), for the first-person
 // view's aim (GXPC_VrAimDir, the camera's ctrlLButtonCamera_).
 void vrSetAim(bool valid, const float stageDir[3]);
+// 2.3.2: the first-person view aims with the hand now (its camera is the hand's: the right stick's lift leaves it alone)
+bool vrAiming();
 // The frame just drawn (read after its display copy, at the present): the stage-from-world matrix its draws had
 // (GL column-major) and Mario's place in stage space at its display copy, for the reprojection's motion between
 // game frames (gx_reproj). False: not the diorama, or no Mario.

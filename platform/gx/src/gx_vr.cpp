@@ -82,6 +82,7 @@ struct State {
     bool rigValid = false;
     float pivot[3] = {0, 0, 0};
     float yaw = 0.0f;  // the world's forward, as the game camera's yaw
+    float pitch = 0.0f;  // 2.3.2: and its pitch (looking down, radians) when followed (VrParams::followPitch)
     VrParams params;
     M4 stageFromWorld = identity();
     // the eyes of the frame being drawn
@@ -120,17 +121,17 @@ M4 worldFromView(const float* v) {
     return r;
 }
 
-// World axes of the rig: right, up, back for stage X, Y, Z.
-void axes(float yaw, float r[3], float u[3], float b[3]) {
-    const float fx = sinf(yaw), fz = -cosf(yaw);  // forward
-    u[0] = 0, u[1] = 1, u[2] = 0;
-    r[0] = -fz, r[1] = 0, r[2] = fx;  // forward x up
-    b[0] = -fx, b[1] = 0, b[2] = -fz;
+// World axes of the rig: right, up, back for stage X, Y, Z (pitch: looking down by it, about the right axis).
+void axes(float yaw, float pitch, float r[3], float u[3], float b[3]) {
+    const float sy = sinf(yaw), cy = cosf(yaw), sp = sinf(pitch), cp = cosf(pitch);
+    r[0] = cy, r[1] = 0, r[2] = sy;                // forward x up, flat
+    b[0] = -sy * cp, b[1] = sp, b[2] = cy * cp;    // -forward: forward (sy cp, -sp, -cy cp)
+    u[0] = sy * sp, u[1] = cp, u[2] = -cy * sp;    // right x forward
 }
 
 void makeStageFromWorld() {
     float r[3], u[3], b[3];
-    axes(s.yaw, r, u, b);
+    axes(s.yaw, s.pitch, r, u, b);
     const float k = s.params.scale;
     M4 m = identity();
     for (int c = 0; c < 3; c++) {
@@ -155,6 +156,12 @@ float cameraYaw(const float* v) {
     return atan2f(fx, -fz);
 }
 
+// 2.3.2: the game camera's pitch (looking down, radians), from its back axis (row 2), kept off the vertical
+float cameraPitch(const float* v) {
+    const float b = std::max(-1.0f, std::min(1.0f, v[9]));
+    return std::max(-1.2f, std::min(1.2f, asinf(b)));
+}
+
 }  // namespace
 
 bool vrImmersive() { return s.on; }
@@ -168,6 +175,8 @@ bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]) {
     memcpy(marioStage, s.drawnMario, sizeof s.drawnMario);
     return true;
 }
+
+bool vrAiming() { return s.aimHold > 0; }
 
 void vrSetAim(bool valid, const float stageDir[3]) {
     s.aimValid = valid;
@@ -188,11 +197,13 @@ void vrFrame(double dt) {
     }
     const float m[3] = {s.mario[0], s.mario[1], s.mario[2]};
     const float camYaw = cameraYaw(s.view);
+    const float camPitch = s.params.followPitch ? cameraPitch(s.view) : 0.0f;
     float d[3] = {m[0] - s.pivot[0], m[1] - s.pivot[1], m[2] - s.pivot[2]};
     const bool cut = !s.rigValid || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > kSnapDistance * kSnapDistance;
     if (cut) {
         memcpy(s.pivot, m, sizeof m);
         s.yaw = camYaw;
+        s.pitch = camPitch;
         s.rigValid = true;
     } else {
         if (dt > 0.25) dt = 0.25;
@@ -212,6 +223,8 @@ void vrFrame(double dt) {
         while (dy > 3.14159265f) dy -= 6.28318531f;
         while (dy < -3.14159265f) dy += 6.28318531f;
         s.yaw += dy * blend(dt, kYawHalfLife);
+        // 2.3.2: the pitch as the yaw (back to flat when not followed); held too while the hand aims
+        if (s.aimHold <= 0) s.pitch += (camPitch - s.pitch) * blend(dt, kYawHalfLife);
     }
     makeStageFromWorld();
 }
@@ -260,7 +273,7 @@ bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2]
     // The head (between the eyes) in world space, for the game's culling:
     // worldFromStage = (stageFromWorld)^-1 for a scaled rotation plus offset.
     float r[3], u[3], b[3];
-    axes(s.yaw, r, u, b);
+    axes(s.yaw, s.pitch, r, u, b);
     const float inv = 1.0f / s.params.scale;
     const float anchor[3] = {0.0f, -s.params.height, -s.params.distance};
     float hp[3];  // the head's stage position: between the eyes (view = eye-from-stage)
@@ -376,7 +389,7 @@ extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int
 extern "C" int GXPC_VrAimDir(float out[3]) {
     if (!s.on || !s.aimValid || !s.rigValid) return 0;
     float r[3], u[3], b[3];
-    axes(s.yaw, r, u, b);
+    axes(s.yaw, s.pitch, r, u, b);
     const float* d = s.aimStage;
     for (int i = 0; i < 3; i++) out[i] = r[i] * d[0] + u[i] * d[1] + b[i] * d[2];
     s.aimHold = 3;

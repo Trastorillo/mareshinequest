@@ -46,6 +46,7 @@ const Option kMode[] = {{"ventana", "Ventana"}, {"maqueta", "Maqueta"}, {"inmers
 const Option kRefresh[] = {{"72", "72 Hz"}, {"80", "80 Hz"}, {"90", "90 Hz (recomendado)"}, {"120", "120 Hz"}};
 const Option kShape[] = {{"sphere", "Burbuja"}, {"box", "Caja"}};
 const Option kReprojStyle[] = {{"movimiento", "Movimiento"}, {"bordes", "Bordes finos"}};
+const Option kStickCamera[] = {{"vista", "Subir y bajar"}, {"juego", "Del juego"}};
 
 const Item kGeneral[] = {
     {"MODE", "Modo", "Ventana al mundo, maqueta en la mesa o el mundo a tu alrededor", kStepper, OPTS(kMode)},
@@ -91,7 +92,7 @@ const Item kImmersive[] = {
     {"reset_immersive", "Restablecer el mundo", "Otra vez delante de ti", kButton},
 };
 const Item kControls[] = {
-    {"", "Sticks", "Izquierdo: mueve a Mario. Derecho: la cámara", kInfo},
+    {"SMS_VR_STICK_CAMERA", "Stick derecho arriba / abajo", "Subir y bajar: tu vista, sin pasar del suelo. Del juego: gira alrededor de Mario", kStepper, OPTS(kStickCamera)},
     {"", "A, B, X, Y", "Los del mando de GameCube: A salta, B se lanza, X cambia la boquilla", kInfo},
     {"", "Gatillos", "Izq.: L, centrar la cámara. Der.: R, el chorro, según lo aprietes", kInfo},
     {"", "Menú (mando izq.), R3, L3", "Menú: Start, la pausa. R3: Z, el mapa. L3: abre y cierra este panel", kInfo},

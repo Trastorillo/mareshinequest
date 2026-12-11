@@ -87,6 +87,9 @@ struct VrSettings {
     float dioramaDistance = 1.5f;      // Mario in front of the eyes, m
     float dioramaHeight = 0.8f;        // Mario below the eyes, m
     float dioramaFov = 0.8f;           // share of the eyes' field of view drawn (tangents): sharper, and less to draw
+    // 2.3.2: the right stick's up and down in the window and the immersive mode: the view raised and lowered (never
+    // under the ground at Mario), or the game's own camera (round Mario; the world follows its pitch)
+    bool stickLift = true;
     // the tabletop: the world as a model on a table in the room (passthrough around it)
     bool table = false;
     float tableWidth = 1.0f, tableDepth = 1.0f;  // m, left-right and front-back
@@ -151,6 +154,7 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_TABLE_DISTANCE")) vr.tableDistance = clampf(f, -10.0f, 10.0f);
     else if (!strcmp(key, "SMS_VR_TABLE_HEIGHT")) vr.tableHeight = clampf(f, -2.0f, 3.0f);
     else if (!strcmp(key, "SMS_VR_TABLE_SHAPE")) vr.sphere = strcmp(v, "box") != 0;  // sphere or box
+    else if (!strcmp(key, "SMS_VR_STICK_CAMERA")) vr.stickLift = strcmp(v, "juego") != 0;  // vista or juego
     else if (!strcmp(key, "SMS_VR_BUBBLE_SIZE")) vr.bubbleSize = clampf(f / 100.0f, 0.3f, 4.0f);  // cm
     else if (!strcmp(key, "SMS_VR_CPU_BOOST")) vr.cpuBoost = on;
     else if (!strcmp(key, "SMS_VR_SUPER_RES")) vr.superRes = on;
@@ -213,7 +217,7 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_WINDOW_DEPTH", "SMS_VR_WINDOW_POPOUT", "SMS_VR_WINDOW_LIFT", "SMS_VR_TABLE_X", "SMS_VR_TABLE_YAW",
                                     "SMS_VR_DIORAMA_X", "SMS_VR_DIORAMA_YAW", "SMS_VR_RES_WINDOW",
                                     "SMS_VR_RES_TABLE", "SMS_VR_RES_IMMERSIVE", "SMS_VR_HUD_WINDOW",
-                                    "SMS_VR_HUD_TABLE", "SMS_VR_HUD_IMMERSIVE"};
+                                    "SMS_VR_HUD_TABLE", "SMS_VR_HUD_IMMERSIVE", "SMS_VR_STICK_CAMERA"};
 
 struct Xr {
     bool active = false;    // the session exists
@@ -298,7 +302,8 @@ struct Xr {
     XrSpace viewSpace = XR_NULL_HANDLE;  // the head (the XR thread's)
     // the grips' adjustment (placeGrips): the mode, one grip (1, moving) or both (2, sizing), and what the hands
     // and the place were when they took hold
-    bool lifting = false;  // 2.2: the right stick raising or lowering the immersive view
+    bool lifting = false;  // 2.2: the right stick raising or lowering the immersive view (2.3.2: and the window's)
+    int liftMode = 0;      // the mode it was raising or lowering, saved once let go
     bool adjusting = false, zBlocked = false, grabbed = false, comboWas = false, afterPanel = false;
     int adjustMode = 0, phase = 0;
     XrPosef hand0{{0, 0, 0, 1}, {0, 0, 0}}, place0{{0, 0, 0, 1}, {0, 0, 0}};
@@ -528,6 +533,7 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     if (!strcmp(key, "SMS_VR_TABLE_DISTANCE")) return num(vr.tableDistance);
     if (!strcmp(key, "SMS_VR_TABLE_YAW")) return num(vr.tableYaw);
     if (!strcmp(key, "SMS_VR_TABLE_SHAPE")) return vr.sphere ? "sphere" : "box";
+    if (!strcmp(key, "SMS_VR_STICK_CAMERA")) return vr.stickLift ? "vista" : "juego";
     if (!strcmp(key, "SMS_VR_TABLE_SPAN")) return num(std::round(vr.tableSpan * 10.0f) / 10.0f);
     if (!strcmp(key, "SMS_VR_TABLE_WIDTH")) return pct(vr.tableWidth);
     if (!strcmp(key, "SMS_VR_TABLE_DEPTH")) return pct(vr.tableDepth);
@@ -1661,20 +1667,36 @@ void placeGrips(bool gripL, bool gripR, float trigL, float trigR, XrVector2f sti
         savePlace(x.adjustMode);
     }
     // 2.2: the immersive mode without the grips: the right stick up and down raises and lowers the view (as the left
-    // grip's, half a metre a second), not the game camera's pitch (the diorama keeps only its yaw); kept once let go
-    if (!x.adjusting && m == kModeImmersive) {
+    // grip's, half a metre a second), not the game camera's pitch (the diorama keeps only its yaw); kept once let go.
+    // 2.3.2: the window's too, and never under the ground: Mario at least kLiftFloor below the eyes (the window's
+    // middle), so the view does not go through the floor; lowering stops there (a setting already under it stays).
+    // With SMS_VR_STICK_CAMERA = juego the stick is the game camera's, and the world follows its pitch (gx_vr).
+    // Not in the first-person view while it aims with the hand (2.3): the stick stays the game's there.
+    if (!x.adjusting && (m == kModeImmersive || m == kModeWindow) && vr.stickLift && !vrAiming()) {
+        const float kLiftFloor = 0.1f;
         const float sy = dead(stick.y);
         if (sy != 0.0f) {
-            vr.dioramaHeight = clampf(vr.dioramaHeight + 0.5f * sy * dt, -3.0f, 3.0f);
+            const float up = 0.5f * sy * dt;
+            if (m == kModeImmersive) {
+                const float lo = std::min(vr.dioramaHeight, kLiftFloor);
+                vr.dioramaHeight = clampf(std::max(vr.dioramaHeight + up, lo), -3.0f, 3.0f);
+            } else {
+                float half[2];
+                windowHalf(vr, half);
+                // Mario's height under the window's middle is 0.25 of its half height plus the lift (the VrParams)
+                const float lo = std::min(vr.windowLift, kLiftFloor - 0.25f * half[1]);
+                vr.windowLift = clampf(std::max(vr.windowLift + up, lo), -2.0f, 2.0f);
+            }
             x.lifting = true;
+            x.liftMode = m;
         } else if (x.lifting) {
             x.lifting = false;
-            savePlace(kModeImmersive);
+            savePlace(Mode(x.liftMode));
         }
         p.substickY = 0;
     } else if (x.lifting) {
         x.lifting = false;
-        savePlace(kModeImmersive);
+        savePlace(Mode(x.liftMode));
     }
     if (x.adjusting) p.substickX = p.substickY = 0;
     if (x.adjusting && gripL && gripR) p.triggerLeft = p.triggerRight = 0;  // no water while both hands hold
@@ -2833,6 +2855,8 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
             p.distance = 0.0f;  // the anchor is the world's place
             p.height = 0.0f;
         }
+        // 2.3.2: the right stick's up and down left to the game camera: the world turns with its pitch too
+        p.followPitch = !vr.stickLift && !vr.table && (mode == kModeWindow || mode == kModeImmersive);
         for (int e = 0; e < 2; e++) {
             XrFovf& f = drawViews[e].fov;
             eyeView(inFrame(place, s_xr.views[e].pose), view[e]);
