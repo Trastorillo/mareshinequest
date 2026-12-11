@@ -1,0 +1,24 @@
+Reason: port (Mareshine Quest): the shadow volumes' back faces clear the alpha before the marking, so in the eyes they never darken by alpha left there (a dark box under rope posts, through walls).
+--- a/src/MarioUtil/ShadowUtil.cpp
++++ b/src/MarioUtil/ShadowUtil.cpp
+@@ -1215,6 +1215,20 @@
+ 				SMS_SettingDrawShape(mModelDatas[1]->getModelData(), 0);
+ 			}
+ 
++#ifdef TARGET_PC
++			// Mareshine (Quest): the volumes' back faces clear the alpha too, wherever they fall (no depth
++			// test). In the eyes the box above may not cover a volume (another viewpoint than the game's),
++			// and the back faces below darken by whatever alpha was left there: a dark box under rope
++			// posts and boats, through every wall. This way they darken only what the front faces mark.
++			GXSetCullMode(GX_CULL_FRONT);
++			for (TAlphaShadowQuad* q = quad; q != nullptr; q = q->mNext) {
++				GXLoadPosMtxImm(q->mMtx, GX_PNMTX0);
++				drawShadowVolume(lowPoly, q);
++			}
++			// a square shadow's volume sets its own shape: the marking starts from the round one again
++			SMS_SettingDrawShape(mModelDatas[lowPoly ? 0 : 1]->getModelData(), 0);
++#endif
++
+ 			GXSetDstAlpha(GX_FALSE, 0);
+ 			GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+ 			GXSetCullMode(GX_CULL_BACK);
