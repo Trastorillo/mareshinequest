@@ -8,22 +8,42 @@
 // port_ach_game_frame.
 #include <Camera/Camera.hpp>
 #include <Player/MarioAccess.hpp>
+#include <Player/Mario.hpp>
 #include <Map/Map.hpp>
+#include <Map/MapCollisionData.hpp>
+#include <System/Application.hpp>
+#include <System/MarDirector.hpp>
 #include <math.h>
 
 extern "C" void GXPC_SetStereoFocus(float depth); // platform/gx (0: not known)
 extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int ok); // platform/gx
-extern "C" int GXPC_VrHeadWorld(float out[3]);       // platform/gx (2.5): the head in the world, 0: no test
+extern "C" int GXPC_VrHeadWorld(const float mario[3], float out[3]); // platform/gx (2.5): the test's start, 0: none
 extern "C" void GXPC_VrSetMarioOccluded(int hidden); // platform/gx (2.5): the see-through hole opens
+extern "C" void GXPC_VrLButtonCamera(int on);        // platform/gx (2.5): the first-person view is on
+
+// 2.5: a stage loaded and being played, paused or not (as the achievements' playing(), ach_game.cpp): before its
+// loading ends and after it ends gpMap, gpCamera and gpMarioPos still point into the last stage, freed with its heap
+// (or into the next one's, not filled in yet)
+static bool stageLoaded()
+{
+	return gpApplication.mAppState == TApplication::APP_STATE_GAMEPLAY && gpMarDirector
+	    && gpApplication.mDirector == (JDrama::TDirector*)gpMarDirector && gpMarioOriginal && gpMap
+	    && gpMap->mCollisionData && gpCamera && gpMarioPos
+	    && !gpMarDirector->checkUnk4CFlag(TMarDirector::DIRECTOR_FLAG_STAGE_TRANSITION_PENDING)
+	    && (gpMarDirector->mState == TMarDirector::STATE_UNK4
+	        || gpMarDirector->mState == TMarDirector::STATE_PAUSE_MENU
+	        || gpMarDirector->mState == TMarDirector::STATE_GUIDE);
+}
 
 // 2.5: the see-through hole (gx_vr.cpp): whether the level's walls and ground stand between the player's head and
 // Mario's middle (the map's collision, one line a frame). Only from within the map's area: a head outside it walks
 // toward Mario first (the collision grid has nothing out there).
-static bool marioOccluded(const float head[3])
+static bool marioOccluded()
 {
-	if (!gpMap || !gpMarioPos)
-		return false;
 	JGeometry::TVec3<f32> mario(gpMarioPos->x, gpMarioPos->y + 80.0f, gpMarioPos->z);
+	float head[3];
+	if (!GXPC_VrHeadWorld(&mario.x, head))
+		return false;
 	JGeometry::TVec3<f32> from(head[0], head[1], head[2]);
 	for (int i = 0; i < 8 && !gpMap->isInArea(from.x, from.z); i++) {
 		from.x = 0.5f * (from.x + mario.x);
@@ -83,7 +103,9 @@ extern "C" void port_vr_game_frame(void)
 	}
 	GXPC_SetVrScene(ok ? &gpCamera->getUnk1EC()[0][0] : 0, focus, ok);
 
-	float head[3];
-	if (ok && !gpCamera->isDemoCamera() && GXPC_VrHeadWorld(head) && marioOccluded(head))
-		GXPC_VrSetMarioOccluded(1);
+	if (stageLoaded()) {
+		GXPC_VrLButtonCamera(gpCamera->isLButtonCamera() ? 1 : 0);
+		if (gpMarDirector->mState == TMarDirector::STATE_UNK4 && !gpCamera->isDemoCamera() && marioOccluded())
+			GXPC_VrSetMarioOccluded(1);
+	}
 }

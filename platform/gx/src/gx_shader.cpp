@@ -103,7 +103,7 @@ out vec3 v_tc0; out vec3 v_tc1; out vec3 v_tc2; out vec3 v_tc3;
 out vec3 v_tc4; out vec3 v_tc5; out vec3 v_tc6; out vec3 v_tc7;
 out float v_depth;
 out vec4 v_tab;
-out vec3 v_cone;
+out vec4 v_cone;
 float X(int i) { return uintBitsToFloat(xf[i >> 2][i & 3]); }
 vec4 R4(int w) { return vec4(X(w), X(w + 1), X(w + 2), X(w + 3)); }
 vec3 R3(int w) { return vec3(X(w), X(w + 1), X(w + 2)); }
@@ -142,7 +142,7 @@ out vec3 v_tc0; out vec3 v_tc1; out vec3 v_tc2; out vec3 v_tc3;
 out vec3 v_tc4; out vec3 v_tc5; out vec3 v_tc6; out vec3 v_tc7;
 out float v_depth;
 out vec4 v_tab;
-out vec3 v_cone;
+out vec4 v_cone;
 float X(int i) { return uintBitsToFloat(xf[i >> 2][i & 3]); }
 vec4 R4(int w) { return vec4(X(w), X(w + 1), X(w + 2), X(w + 3)); }
 vec3 R3(int w) { return vec3(X(w), X(w + 1), X(w + 2)); }
@@ -229,7 +229,7 @@ static std::string genVS(const ShaderKey& k) {
          // the tabletop's coordinates (0 when not); w: 1 the table (a box), 2 the bubble (a sphere)
          "  v_tab = u_tab * vec4(vpos, 1.0);\n"
          // 2.5: the see-through hole's cone coordinates (gx_vr.h vrConeMatrix; 0 when none)
-         "  v_cone = (u_cone * vec4(vpos, 1.0)).xyz;\n"
+         "  v_cone = u_cone * vec4(vpos, 1.0);\n"
          "  if (u_imm[0].w != 0.0 || u_imm[1].w != 0.0 || u_imm[2].w != 0.0 || u_imm[3].w != 0.0) {\n"
          "    vec4 c = u_imm * vec4(vpos, 1.0);\n"
          "    gl_Position = vec4(c.x, ((u_vp[1].y - 342.0) * c.w + u_vp[0].y * c.y) * (2.0 / u_efb.y) - c.w, c.z, c.w);\n"
@@ -353,7 +353,7 @@ in vec3 v_tc0; in vec3 v_tc1; in vec3 v_tc2; in vec3 v_tc3;
 in vec3 v_tc4; in vec3 v_tc5; in vec3 v_tc6; in vec3 v_tc7;
 in float v_depth;
 in vec4 v_tab;
-in vec3 v_cone;
+in vec4 v_cone;
 uniform sampler2D u_tex[8];
 uniform ivec4 u_tevreg[4];
 uniform ivec4 u_konst[4];
@@ -378,7 +378,7 @@ in vec3 v_tc0; in vec3 v_tc1; in vec3 v_tc2; in vec3 v_tc3;
 in vec3 v_tc4; in vec3 v_tc5; in vec3 v_tc6; in vec3 v_tc7;
 in float v_depth;
 in vec4 v_tab;
-in vec3 v_cone;
+in vec4 v_cone;
 uniform sampler2D u_tex[8];
 uniform ivec4 u_tevreg[4];
 uniform ivec4 u_konst[4];
@@ -453,8 +453,9 @@ static std::string genFS(const ShaderKey& k, const uint32_t indScale[2]) {
          "      : v_tab.w > 1.5 ? dot(v_tab.xyz, v_tab.xyz) > 1.0\n"
          "                    : max(abs(v_tab.x), abs(v_tab.z)) > 1.0 || v_tab.y < -1.0) discard;\n"
          // 2.5: Mario seen through what stands before him: the world within the cone from the eye to him and in
-         // front of him is cut, dithered over the outer 0.3 of its radius (a round hole around him)
-         "  if (v_cone.z > 0.0 && v_cone.z < 1.0) {\n"
+         // front of him is cut, dithered over the outer 0.3 of its radius (a round hole around him); never what is
+         // below his feet (w: the height over them; the floor and the water in front of him stay)
+         "  if (v_cone.z > 0.0 && v_cone.z < 1.0 && v_cone.w > 0.0) {\n"
          "    float side = (v_cone.z - length(v_cone.xy)) / (0.3 * v_cone.z);\n"
          "    if (side > fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;\n"
          "  }\n"
@@ -711,8 +712,9 @@ struct ShaderCacheEntryHeader {
 // 6: GLES fragment shaders take the sampler LOD bias as a uniform.
 // Quest: 3D (u_stereo), immersive VR (u_imm, u_immTex), linear stereo; 13 on 1.4.4; 14 the tabletop (u_tab);
 // 15 the tabletop's bubble (v_tab.w) and its alpha fading at the edges; 16 the window's pop-out (v_tab.w 3);
-// 17 mirrors in 3D (u_texSt); 18 mirrors from the eyes (u_mir); 19 the see-through hole (u_cone, 2.5).
-static const uint32_t kShaderCacheVersion = 19;
+// 17 mirrors in 3D (u_texSt); 18 mirrors from the eyes (u_mir); 19 the see-through hole (u_cone, 2.5);
+// 20 its floor bound (v_cone.w).
+static const uint32_t kShaderCacheVersion = 20;
 
 // The cache file is shared with the launcher's background compile
 // (GXPC_PrecompileShaders, another process): readers take a shared lock,
@@ -901,7 +903,7 @@ static ShaderProgram compileProgramFromSource(const ProgramKey& key) {
 
 static const char* const kLineVaryings[][2] = {
     {"vec4", "c0"},  {"vec4", "c1"},  {"vec3", "tc0"}, {"vec3", "tc1"}, {"vec3", "tc2"},  {"vec3", "tc3"},
-    {"vec3", "tc4"}, {"vec3", "tc5"}, {"vec3", "tc6"}, {"vec3", "tc7"}, {"float", "depth"}, {"vec3", "tab"}, {"vec3", "cone"},
+    {"vec3", "tc4"}, {"vec3", "tc5"}, {"vec3", "tc6"}, {"vec3", "tc7"}, {"float", "depth"}, {"vec4", "tab"}, {"vec4", "cone"},
 };
 
 // The version line all three stages of a line program share (GLSL ES links

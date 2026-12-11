@@ -115,7 +115,7 @@ const Tab kTabs[] = {TAB("General", kGeneral), TAB("Ventana", kWindow), TAB("Maq
                      TAB("Inmersivo", kImmersive), TAB("Mandos", kControls)};
 #undef TAB
 const int kTabCount = (int)(sizeof(kTabs) / sizeof(kTabs[0]));
-const int kMaxItems = 8;
+const int kMaxItems = 10;  // 2.5: the Mandos tab's rows
 
 const int kTexW = 900;
 const float kRight = kTexW - 640.0f;

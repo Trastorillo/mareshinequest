@@ -80,6 +80,7 @@ const float kHideMarioAt = 0.6f; // his model left out past this share of the mo
 // outer 0.3 of it dithered), how far in front of that middle the cut stops (Mario, FLUDD, the ground at his feet
 // stay), and the seconds it stays after Mario was last hidden and takes to open or close
 const float kSeeCentre = 80.0f, kSeeRadius = 140.0f, kSeeMargin = 120.0f, kSeeHold = 0.3f, kSeeFade = 0.15f;
+const float kSeeFloor = 10.0f;  // nothing lower than this above Mario's feet is cut (the floor, the water)
 
 float ease(float t) { return t * t * (3.0f - 2.0f * t); }
 
@@ -440,6 +441,9 @@ void makeCones(const M4& w) {
             B.m[i * 4 + 2] = a[i] * sz;
         }
         s.cone[e] = mul(mul(B, E), w);
+        // w: the world's height above Mario's feet (+ kSeeFloor), from the game view
+        for (int col = 0; col < 4; col++) s.cone[e].m[col * 4 + 3] = w.m[col * 4 + 1];
+        s.cone[e].m[15] -= s.coneKey[1] + kSeeFloor;
     }
     s.coneOn = true;
 }
@@ -538,12 +542,29 @@ extern "C" int GXPC_VrAimDir(float out[3]) {
 // 2.5: Mario's model left out (decomp-patches/zzzzzz-vr-15, TMario::perform): the eyes are in his head
 extern "C" int GXPC_VrHideMario(void) { return s.on && s.params.hose && ease(s.fpT) > kHideMarioAt ? 1 : 0; }
 
-// 2.5: the see-through hole: the head in the world, for the game's test of what stands between it and Mario
-// (platform/vr/vr_game.cpp; 0: no test, the hole is off or the eyes are in the first person), and its answer
-extern "C" int GXPC_VrHeadWorld(float out[3]) {
+// 2.5: the see-through hole: where the game's test of what stands between the eyes and Mario starts (`mario`: his
+// middle; platform/vr/vr_game.cpp), in the world; 0: no test (the hole is off, the eyes are in the first person, or
+// in the window Mario is out in front of it). The head; in the window, where the line from it goes in through the
+// window's plane (what is between the head and the window is not drawn)
+extern "C" int GXPC_VrHeadWorld(const float mario[3], float out[3]) {
     if (!s.on || !s.params.seeThrough || s.fpT > 0.0f || !s.headOk || !s.rigValid) return 0;
     memcpy(out, s.headWorld, sizeof s.headWorld);
+    if (s.params.window) {
+        float m[3];
+        xform(s.stageFromWorld, mario, m);
+        const float* h = s.headStage;
+        if (m[2] >= 0.0f || h[2] <= 0.0f) return 0;
+        const float t = h[2] / (h[2] - m[2]);
+        const float in[3] = {h[0] + (m[0] - h[0]) * t, h[1] + (m[1] - h[1]) * t, 0.0f};
+        xform(inverse(s.stageFromWorld), in, out);
+    }
     return 1;
+}
+
+// 2.5: the game is in its first-person view (platform/vr/vr_game.cpp, every frame of a stage being played, paused
+// too: the pause menu does not run the camera, and would take the eyes out of Mario's head)
+extern "C" void GXPC_VrLButtonCamera(int on) {
+    if (on && s.on && s.rigValid) s.lcamHold = 3;
 }
 
 extern "C" void GXPC_VrSetMarioOccluded(int hidden) {
