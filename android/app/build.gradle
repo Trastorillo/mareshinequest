@@ -12,8 +12,8 @@ android {
         applicationId 'io.github.them3dium.mareshine.quest'
         minSdk 26
         targetSdk 35
-        versionCode 66
-        versionName '2.4-quest'
+        versionCode 67
+        versionName '2.5-quest'
 
         externalNativeBuild {
             cmake {

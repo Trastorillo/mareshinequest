@@ -8,10 +8,33 @@
 // port_ach_game_frame.
 #include <Camera/Camera.hpp>
 #include <Player/MarioAccess.hpp>
+#include <Map/Map.hpp>
 #include <math.h>
 
 extern "C" void GXPC_SetStereoFocus(float depth); // platform/gx (0: not known)
 extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int ok); // platform/gx
+extern "C" int GXPC_VrHeadWorld(float out[3]);       // platform/gx (2.5): the head in the world, 0: no test
+extern "C" void GXPC_VrSetMarioOccluded(int hidden); // platform/gx (2.5): the see-through hole opens
+
+// 2.5: the see-through hole (gx_vr.cpp): whether the level's walls and ground stand between the player's head and
+// Mario's middle (the map's collision, one line a frame). Only from within the map's area: a head outside it walks
+// toward Mario first (the collision grid has nothing out there).
+static bool marioOccluded(const float head[3])
+{
+	if (!gpMap || !gpMarioPos)
+		return false;
+	JGeometry::TVec3<f32> mario(gpMarioPos->x, gpMarioPos->y + 80.0f, gpMarioPos->z);
+	JGeometry::TVec3<f32> from(head[0], head[1], head[2]);
+	for (int i = 0; i < 8 && !gpMap->isInArea(from.x, from.z); i++) {
+		from.x = 0.5f * (from.x + mario.x);
+		from.y = 0.5f * (from.y + mario.y);
+		from.z = 0.5f * (from.z + mario.z);
+	}
+	if (!gpMap->isInArea(from.x, from.z) || !gpMap->isInArea(mario.x, mario.z))
+		return false;
+	JGeometry::TVec3<f32> hit;
+	return gpMap->intersectLine(from, mario, false, &hit) != nullptr;
+}
 
 extern "C" void port_vr_game_frame(void)
 {
@@ -59,4 +82,8 @@ extern "C" void port_vr_game_frame(void)
 		focus = s_demoFocus;
 	}
 	GXPC_SetVrScene(ok ? &gpCamera->getUnk1EC()[0][0] : 0, focus, ok);
+
+	float head[3];
+	if (ok && !gpCamera->isDemoCamera() && GXPC_VrHeadWorld(head) && marioOccluded(head))
+		GXPC_VrSetMarioOccluded(1);
 }

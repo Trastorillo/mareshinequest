@@ -90,6 +90,11 @@ struct VrSettings {
     // 2.3.2: the right stick's up and down in the window and the immersive mode: the view raised and lowered (never
     // under the ground at Mario), or the game's own camera (round Mario; the world follows its pitch)
     bool stickLift = true;
+    // 2.5: the hose (SMS_VR_AIM_MODE manguera; antiguo: as 2.4): in the game's first-person view (Y) the hand's angle
+    // is FLUDD's nozzle's at once and the eyes go into Mario's head, the world at the player's size (gx_vr)
+    bool hose = true;
+    // 2.5: Mario seen through the walls in front of him (SMS_VR_SEE_THROUGH): a round hole around him
+    bool seeThrough = true;
     // the tabletop: the world as a model on a table in the room (passthrough around it)
     bool table = false;
     float tableWidth = 1.0f, tableDepth = 1.0f;  // m, left-right and front-back
@@ -155,6 +160,8 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_TABLE_HEIGHT")) vr.tableHeight = clampf(f, -2.0f, 3.0f);
     else if (!strcmp(key, "SMS_VR_TABLE_SHAPE")) vr.sphere = strcmp(v, "box") != 0;  // sphere or box
     else if (!strcmp(key, "SMS_VR_STICK_CAMERA")) vr.stickLift = strcmp(v, "juego") != 0;  // vista or juego
+    else if (!strcmp(key, "SMS_VR_AIM_MODE")) vr.hose = strcmp(v, "antiguo") != 0;  // manguera or antiguo
+    else if (!strcmp(key, "SMS_VR_SEE_THROUGH")) vr.seeThrough = on;
     else if (!strcmp(key, "SMS_VR_BUBBLE_SIZE")) vr.bubbleSize = clampf(f / 100.0f, 0.3f, 4.0f);  // cm
     else if (!strcmp(key, "SMS_VR_CPU_BOOST")) vr.cpuBoost = on;
     else if (!strcmp(key, "SMS_VR_SUPER_RES")) vr.superRes = on;
@@ -217,7 +224,8 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_WINDOW_DEPTH", "SMS_VR_WINDOW_POPOUT", "SMS_VR_WINDOW_LIFT", "SMS_VR_TABLE_X", "SMS_VR_TABLE_YAW",
                                     "SMS_VR_DIORAMA_X", "SMS_VR_DIORAMA_YAW", "SMS_VR_RES_WINDOW",
                                     "SMS_VR_RES_TABLE", "SMS_VR_RES_IMMERSIVE", "SMS_VR_HUD_WINDOW",
-                                    "SMS_VR_HUD_TABLE", "SMS_VR_HUD_IMMERSIVE", "SMS_VR_STICK_CAMERA"};
+                                    "SMS_VR_HUD_TABLE", "SMS_VR_HUD_IMMERSIVE", "SMS_VR_STICK_CAMERA",
+                                    "SMS_VR_AIM_MODE", "SMS_VR_SEE_THROUGH"};
 
 struct Xr {
     bool active = false;    // the session exists
@@ -229,6 +237,7 @@ struct Xr {
     XrSession session = XR_NULL_HANDLE;
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;
     XrSpace space = XR_NULL_HANDLE;
+    XrSpace stageSpace = XR_NULL_HANDLE;  // 2.5: the floor's (STAGE), for the player's eyes' height; none: not known
     XrSwapchain swapchain = XR_NULL_HANDLE;  // 2 pictures wide: left eye, right eye
     std::vector<XrSwapchainImageOpenGLESKHR> images;
     std::vector<GLuint> imageFbos;
@@ -534,6 +543,8 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     if (!strcmp(key, "SMS_VR_TABLE_YAW")) return num(vr.tableYaw);
     if (!strcmp(key, "SMS_VR_TABLE_SHAPE")) return vr.sphere ? "sphere" : "box";
     if (!strcmp(key, "SMS_VR_STICK_CAMERA")) return vr.stickLift ? "vista" : "juego";
+    if (!strcmp(key, "SMS_VR_AIM_MODE")) return vr.hose ? "manguera" : "antiguo";
+    if (!strcmp(key, "SMS_VR_SEE_THROUGH")) return vr.seeThrough ? "1" : "0";
     if (!strcmp(key, "SMS_VR_TABLE_SPAN")) return num(std::round(vr.tableSpan * 10.0f) / 10.0f);
     if (!strcmp(key, "SMS_VR_TABLE_WIDTH")) return pct(vr.tableWidth);
     if (!strcmp(key, "SMS_VR_TABLE_DEPTH")) return pct(vr.tableDepth);
@@ -1004,6 +1015,11 @@ bool initSession() {
     rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     rs.poseInReferenceSpace.orientation.w = 1.0f;
     if (!ok(xrCreateReferenceSpace(s_xr.session, &rs, &s_xr.space), "xrCreateReferenceSpace")) return false;
+    {
+        XrReferenceSpaceCreateInfo st = rs;
+        st.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+        if (XR_FAILED(xrCreateReferenceSpace(s_xr.session, &st, &s_xr.stageSpace))) s_xr.stageSpace = XR_NULL_HANDLE;
+    }
 
     // the eyes' image size (s_eyeW)
     {
@@ -2810,7 +2826,7 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
     // in 3D or not.
     const VrSettings& vr = s_xr.vr;
     const Mode mode = modeOf(vr);
-    bool imm = false;
+    bool imm = false, fp = false;
     XrView drawViews[2] = {s_xr.views[0], s_xr.views[1]};
     // where the mode's world is in the room: the eyes are given in its frame (its anchor at the origin, or the
     // window's middle)
@@ -2857,10 +2873,30 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
         }
         // 2.3.2: the right stick's up and down left to the game camera: the world turns with its pitch too
         p.followPitch = !vr.stickLift && !vr.table && (mode == kModeWindow || mode == kModeImmersive);
+        // 2.5: the hose's first person (gx_vr): the eyes' height above the floor sets its scale; the window's tilt
+        // is undone in it; from the move in to the end of the move out the world is not cut by the table or the
+        // window, and the eyes see all of it
+        p.hose = vr.hose;
+        p.seeThrough = vr.seeThrough;
+        p.level = mode == kModeWindow ? -vr.windowPitch * kDeg : 0.0f;
+        if (s_xr.stageSpace && s_xr.viewSpace && s_xr.gameTime) {
+            XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+            if (XR_SUCCEEDED(xrLocateSpace(s_xr.viewSpace, s_xr.stageSpace, s_xr.gameTime, &head)) &&
+                (head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+                p.eyeHeight = head.pose.position.y;
+        }
+        fp = vrFirstPerson() > 0.0f;
+        if (fp) p.table = p.sphere = p.window = false;
         for (int e = 0; e < 2; e++) {
             XrFovf& f = drawViews[e].fov;
             eyeView(inFrame(place, s_xr.views[e].pose), view[e]);
-            if (vr.table) {
+            if (fp) {
+                const float k = vr.dioramaFov;
+                f.angleLeft = atanf(tanf(f.angleLeft) * k);
+                f.angleRight = atanf(tanf(f.angleRight) * k);
+                f.angleUp = atanf(tanf(f.angleUp) * k);
+                f.angleDown = atanf(tanf(f.angleDown) * k);
+            } else if (vr.table) {
                 // the table only: all the picture's pixels on it, wherever it is in the view
                 tableFov(view[e], p, f);
             } else if (mode == kModeWindow) {
@@ -2883,8 +2919,8 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
         vrConfigure(false, none, none, VrParams());
     }
     s_xr.nextImmersive = imm;
-    s_xr.nextTable = imm && vr.table;
-    s_xr.nextWindow = imm && mode == kModeWindow;
+    s_xr.nextTable = imm && vr.table && !fp;
+    s_xr.nextWindow = imm && mode == kModeWindow && !fp;
     s_xr.nextWindowPose = place;
     s_xr.nextWindowHalf[0] = winHalf[0];
     s_xr.nextWindowHalf[1] = winHalf[1];

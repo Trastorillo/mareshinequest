@@ -36,6 +36,13 @@ struct VrParams {
     // 2.3.2: the world also turns with the game camera's pitch (up and down about Mario), not only its yaw: the
     // right stick's up and down left to the game's own camera (the panel's Mandos tab)
     bool followPitch = false;
+    // 2.5: the hose (SMS_VR_AIM_MODE): in the game's first-person view (Y) the hand aims FLUDD directly and the eyes
+    // go into Mario's head, the world at the player's own size (see vrFirstPerson); off: as 2.4
+    bool hose = false;
+    float eyeHeight = 0.0f;  // the player's eyes above the floor (m; 0 not known), for the first person's scale
+    float level = 0.0f;      // the turn about stage x that puts the room's up on the world's (the window's tilt)
+    // 2.5: Mario seen through what stands between the eyes and him (SMS_VR_SEE_THROUGH): a round hole (vrConeMatrix)
+    bool seeThrough = false;
 };
 
 // The frame loop (gx_xr), at each present: whether the diorama is wanted,
@@ -54,6 +61,12 @@ void vrFrame(double dt);
 void vrSetAim(bool valid, const float stageDir[3]);
 // 2.3.2: the first-person view aims with the hand now (its camera is the hand's: the right stick's lift leaves it alone)
 bool vrAiming();
+// 2.5: the first person's share now (vrFrame): 0 the diorama, 1 the eyes in Mario's head, between: the move in or
+// out (the world's cuts, the table's and the window's, are left out from its start to its end)
+float vrFirstPerson();
+// 2.5: the see-through cone (u_cone) for eye `eye`'s world draws, from the game view (the same id as vrDrawMatrix's):
+// its xy within +-z (z within 0..1, 1 just in front of Mario) is inside the hole; zero when there is none
+const float* vrConeMatrix(int eye);
 // The frame just drawn (read after its display copy, at the present): the stage-from-world matrix its draws had
 // (GL column-major) and Mario's place in stage space at its display copy, for the reprojection's motion between
 // game frames (gx_reproj). False: not the diorama, or no Mario.

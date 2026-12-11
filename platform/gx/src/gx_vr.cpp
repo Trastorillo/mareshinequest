@@ -72,6 +72,16 @@ const float kSnapDistance = 3000.0f;   // farther: a cut, the world jumps instea
 const float kFollowDeadZone = 100.0f;  // along the ground before the world follows
 const float kJumpDeadZone = 350.0f;    // up and down before the world follows (jumps hold still)
 const float kPosHalfLife = 0.12f, kRiseHalfLife = 0.25f, kYawHalfLife = 0.35f;
+// 2.5: the first person (VrParams::hose)
+const float kFpTime = 0.3f;      // seconds of the move in (and out)
+const float kMarioEyes = 120.0f; // Mario's eyes above his feet, game units (he is about 160 tall)
+const float kHideMarioAt = 0.6f; // his model left out past this share of the move (the eyes nearly in his head)
+// 2.5: the see-through hole (VrParams::seeThrough), game units: its middle above Mario's feet, its radius there (the
+// outer 0.3 of it dithered), how far in front of that middle the cut stops (Mario, FLUDD, the ground at his feet
+// stay), and the seconds it stays after Mario was last hidden and takes to open or close
+const float kSeeCentre = 80.0f, kSeeRadius = 140.0f, kSeeMargin = 120.0f, kSeeHold = 0.3f, kSeeFade = 0.15f;
+
+float ease(float t) { return t * t * (3.0f - 2.0f * t); }
 
 struct State {
     // from the game (GXPC_SetVrScene), read at the display copy and per draw
@@ -109,6 +119,26 @@ struct State {
     bool aimValid = false;
     float aimStage[3] = {0, 0, -1};
     int aimHold = 0;
+    // the world's axes in stage space as stageFromWorld has them (rows: stage x, y, z; unscaled), and its scale
+    float rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    float curScale = 1.0f / 500.0f;
+    // the eyes (eye-from-stage) and the head between them, in stage space and in the world, at the last vrConfigure
+    M4 eyeView[2];
+    bool headOk = false;
+    float headStage[3] = {0, 0, 0};
+    float headWorld[3] = {0, 0, 0};
+    // 2.5: the first person (VrParams::hose): the frames the game's first-person view still runs (GXPC_VrAimDir),
+    // the move's share (0 to 1), the head's stage place as it began (Mario's eyes land there) and its scale
+    int lcamHold = 0;
+    float fpT = 0.0f;
+    float fpHead[3] = {0, 0, 0};
+    float fpScale = 0.01f;
+    // 2.5: the see-through hole: seconds it stays (Mario hidden, GXPC_VrSetMarioOccluded), its size now (0 to 1),
+    // the eyes' cones from the game view and what they were made for (Mario's place and the size)
+    float occTime = 0.0f, seeAmt = 0.0f;
+    bool coneOn = false;
+    M4 cone[2];
+    float coneKey[4] = {0, 0, 0, 0};
 };
 State s;
 
@@ -132,18 +162,42 @@ void axes(float yaw, float pitch, float r[3], float u[3], float b[3]) {
 void makeStageFromWorld() {
     float r[3], u[3], b[3];
     axes(s.yaw, s.pitch, r, u, b);
-    const float k = s.params.scale;
-    M4 m = identity();
-    for (int c = 0; c < 3; c++) {
-        m.m[c * 4 + 0] = r[c] * k;
-        m.m[c * 4 + 1] = u[c] * k;
-        m.m[c * 4 + 2] = b[c] * k;
-    }
-    // the pivot (Mario) lands at the anchor
+    const float k0 = s.params.scale;
     const float anchor[3] = {0.0f, -s.params.height, -s.params.distance};
+    // the world point `from` lands at the stage point `to`: the diorama's pivot (Mario) at its anchor
+    float R[9] = {r[0], r[1], r[2], u[0], u[1], u[2], b[0], b[1], b[2]};
+    float k = k0, from[3] = {s.pivot[0], s.pivot[1], s.pivot[2]}, to[3] = {anchor[0], anchor[1], anchor[2]};
+    const float e = s.fpT > 0.0f ? ease(s.fpT) : 0.0f;
+    if (e > 0.0f) {
+        // 2.5: the first person, or the move to it: the world point the diorama has at the head's starting place
+        // goes to Mario's eyes on a straight line, kept at that place, as the scale goes to the first person's (one
+        // movement: the eyes fly in as the world grows about them). The yaw stays; the pitch goes flat, and the
+        // window's tilt is undone (the world's up is the room's)
+        const float h[3] = {s.fpHead[0] - anchor[0], s.fpHead[1] - anchor[1], s.fpHead[2] - anchor[2]};
+        const float eyes[3] = {s.mario ? s.mario[0] : s.pivot[0], (s.mario ? s.mario[1] : s.pivot[1]) + kMarioEyes,
+                               s.mario ? s.mario[2] : s.pivot[2]};
+        for (int i = 0; i < 3; i++) {
+            const float hw = s.pivot[i] + (r[i] * h[0] + u[i] * h[1] + b[i] * h[2]) / k0;
+            from[i] = hw + (eyes[i] - hw) * e;
+            to[i] = s.fpHead[i];
+        }
+        k = k0 * powf(s.fpScale / k0, e);
+        axes(s.yaw, s.pitch * (1.0f - e), r, u, b);
+        const float a = s.params.level * e, ca = cosf(a), sa = sinf(a);
+        for (int c = 0; c < 3; c++) {
+            R[c] = r[c];
+            R[3 + c] = ca * u[c] - sa * b[c];
+            R[6 + c] = sa * u[c] + ca * b[c];
+        }
+    }
+    M4 m = identity();
+    for (int c = 0; c < 3; c++)
+        for (int row = 0; row < 3; row++) m.m[c * 4 + row] = R[row * 3 + c] * k;
     for (int row = 0; row < 3; row++)
-        m.m[12 + row] = anchor[row] - (m.m[row] * s.pivot[0] + m.m[4 + row] * s.pivot[1] + m.m[8 + row] * s.pivot[2]);
+        m.m[12 + row] = to[row] - (m.m[row] * from[0] + m.m[4 + row] * from[1] + m.m[8 + row] * from[2]);
     s.stageFromWorld = m;
+    memcpy(s.rot, R, sizeof s.rot);
+    s.curScale = k;
 }
 
 // The game camera's yaw, from its view matrix (the back axis is row 2).
@@ -178,6 +232,13 @@ bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]) {
 
 bool vrAiming() { return s.aimHold > 0; }
 
+float vrFirstPerson() { return s.fpT; }
+
+const float* vrConeMatrix(int eye) {
+    static const float kZero[16] = {};
+    return s.coneOn && s.drawValid ? s.cone[eye].m : kZero;
+}
+
 void vrSetAim(bool valid, const float stageDir[3]) {
     s.aimValid = valid;
     if (valid) memcpy(s.aimStage, stageDir, sizeof s.aimStage);
@@ -185,6 +246,14 @@ void vrSetAim(bool valid, const float stageDir[3]) {
 
 void vrFrame(double dt) {
     if (s.aimHold > 0) s.aimHold--;
+    if (s.lcamHold > 0) s.lcamHold--;
+    // 2.5: the see-through hole opens while Mario is hidden (a little after), and closes
+    {
+        const float step = float(std::min(dt, 0.1)) / kSeeFade;
+        s.occTime -= float(dt);
+        const float want = s.params.seeThrough && s.occTime > 0.0f && s.fpT <= 0.0f ? 1.0f : 0.0f;
+        s.seeAmt += std::max(-step, std::min(step, want - s.seeAmt));
+    }
     // the frame being finished was drawn with the stage-from-world of now (vrConfigure's, before the rig moves on)
     s.drawnOk = s.on && s.sceneOk && s.view && s.mario && s.rigValid;
     if (s.drawnOk) {
@@ -193,6 +262,7 @@ void vrFrame(double dt) {
     }
     if (!s.sceneOk || !s.view || !s.mario) {
         s.rigValid = false;
+        s.fpT = 0.0f;
         return;
     }
     const float m[3] = {s.mario[0], s.mario[1], s.mario[2]};
@@ -218,13 +288,30 @@ void vrFrame(double dt) {
         float h = fabsf(d[1]);
         if (h > kJumpDeadZone) s.pivot[1] += d[1] * (1.0f - kJumpDeadZone / h) * blend(dt, kPosHalfLife);
         else s.pivot[1] += d[1] * blend(dt, kRiseHalfLife) * (h / kJumpDeadZone);
-        // the yaw follows the game camera's (the controls stay as they are); not while the hand aims (2.3)
-        float dy = s.aimHold > 0 ? 0.0f : camYaw - s.yaw;
+        // the yaw follows the game camera's (the controls stay as they are); not while the hand aims (2.3), nor in the
+        // first person or the moves in and out of it (2.5: the horizon stays still)
+        const bool hold = s.aimHold > 0 || s.fpT > 0.0f;
+        float dy = hold ? 0.0f : camYaw - s.yaw;
         while (dy > 3.14159265f) dy -= 6.28318531f;
         while (dy < -3.14159265f) dy += 6.28318531f;
         s.yaw += dy * blend(dt, kYawHalfLife);
         // 2.3.2: the pitch as the yaw (back to flat when not followed); held too while the hand aims
-        if (s.aimHold <= 0) s.pitch += (camPitch - s.pitch) * blend(dt, kYawHalfLife);
+        if (!hold) s.pitch += (camPitch - s.pitch) * blend(dt, kYawHalfLife);
+    }
+    // 2.5: the first person while the game's first-person view runs (the hose), in over kFpTime and out the same way.
+    // Its scale puts Mario's eyes at the player's height above the floor (a game unit is about a centimetre; 1.55 m
+    // when the floor is not known), so the world's ground is about the room's floor
+    if (!s.on) {
+        s.fpT = 0.0f;
+    } else {
+        const bool want = s.params.hose && s.lcamHold > 0 && s.headOk;
+        if (want && s.fpT <= 0.0f) {
+            memcpy(s.fpHead, s.headStage, sizeof s.fpHead);
+            const float eyes = s.params.eyeHeight > 0.0f ? std::max(0.9f, std::min(2.1f, s.params.eyeHeight)) : 1.55f;
+            s.fpScale = eyes / kMarioEyes;
+        }
+        const float step = float(std::min(dt, 0.1)) / kFpTime;
+        s.fpT = std::max(0.0f, std::min(1.0f, s.fpT + (want ? step : -step)));
     }
     makeStageFromWorld();
 }
@@ -241,6 +328,7 @@ bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2]
         M4 p, v;
         memcpy(p.m, eyeProj[e], sizeof p.m);
         memcpy(v.m, eyeView[e], sizeof v.m);
+        s.eyeView[e] = v;
         s.eyeClip[e] = mul(p, v);
         s.eyeFromWorld[e] = mul(s.eyeClip[e], s.stageFromWorld);
     }
@@ -270,12 +358,9 @@ bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2]
         t.m[14] = s.params.distance * iz;
         s.tableFromStage = t;
     }
-    // The head (between the eyes) in world space, for the game's culling:
-    // worldFromStage = (stageFromWorld)^-1 for a scaled rotation plus offset.
-    float r[3], u[3], b[3];
-    axes(s.yaw, s.pitch, r, u, b);
-    const float inv = 1.0f / s.params.scale;
-    const float anchor[3] = {0.0f, -s.params.height, -s.params.distance};
+    // The head (between the eyes) in world space, for the game's culling (and the see-through's test):
+    // worldFromStage = (stageFromWorld)^-1, a scaled rotation plus offset.
+    const float* R = s.rot;
     float hp[3];  // the head's stage position: between the eyes (view = eye-from-stage)
     for (int i = 0; i < 3; i++) {
         float sum = 0.0f;
@@ -286,14 +371,16 @@ bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2]
         }
         hp[i] = sum * 0.5f;
     }
-    float rel[3] = {hp[0] - anchor[0], hp[1] - anchor[1], hp[2] - anchor[2]};
     float hw[3];
-    for (int i = 0; i < 3; i++) hw[i] = s.pivot[i] + (r[i] * rel[0] + u[i] * rel[1] + b[i] * rel[2]) * inv;
+    xform(inverse(s.stageFromWorld), hp, hw);
+    memcpy(s.headStage, hp, sizeof hp);
+    memcpy(s.headWorld, hw, sizeof hw);
+    s.headOk = true;
     // the head's axes in stage space are the rows of eyeView[0]'s rotation
     const float* v0 = eyeView[0];
     for (int a = 0; a < 3; a++) {  // a: right, up, back
         float st[3] = {v0[0 * 4 + a], v0[1 * 4 + a], v0[2 * 4 + a]};
-        for (int i = 0; i < 3; i++) s.head[a * 4 + i] = r[i] * st[0] + u[i] * st[1] + b[i] * st[2];
+        for (int i = 0; i < 3; i++) s.head[a * 4 + i] = R[i] * st[0] + R[3 + i] * st[1] + R[6 + i] * st[2];
         s.head[a * 4 + 3] = -(s.head[a * 4 + 0] * hw[0] + s.head[a * 4 + 1] * hw[1] + s.head[a * 4 + 2] * hw[2]);
     }
     // the widest tangents of the two eyes, plus a margin for the head turning
@@ -309,6 +396,54 @@ bool vrConfigure(bool wanted, const float eyeProj[2][16], const float eyeView[2]
     return true;
 }
 
+// 2.5: the see-through cones: for each eye, from its place toward Mario's middle, kSeeRadius wide there (times the
+// hole's size), cut kSeeMargin in front of it: cone space x, y (within +-z inside) and z (0 at the eye, 1 at the cut)
+// from the game view (w). None in the first person, or with the eye too near Mario.
+bool coneMoved() {
+    float key[4] = {0, 0, 0, 0};
+    if (s.mario && s.seeAmt > 0.02f && s.fpT <= 0.0f) {
+        key[0] = s.mario[0];
+        key[1] = s.mario[1];
+        key[2] = s.mario[2];
+        key[3] = s.seeAmt;
+    }
+    if (!memcmp(key, s.coneKey, sizeof key)) return false;
+    memcpy(s.coneKey, key, sizeof key);
+    return true;
+}
+
+void makeCones(const M4& w) {
+    s.coneOn = false;
+    if (s.coneKey[3] <= 0.0f) return;
+    const float c[3] = {s.coneKey[0], s.coneKey[1] + kSeeCentre, s.coneKey[2]};
+    const float k = s.curScale;
+    for (int e = 0; e < 2; e++) {
+        const M4 E = mul(s.eyeView[e], s.stageFromWorld);
+        float p[3];
+        xform(E, c, p);
+        const float dist = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        const float cut = dist - kSeeMargin * k, radius = kSeeRadius * k * s.coneKey[3];
+        if (cut < 0.02f || radius <= 0.0f) return;
+        const float a[3] = {p[0] / dist, p[1] / dist, p[2] / dist};
+        // two axes across the cone: from the eye's up (or right, looking straight up or down)
+        float ref[3] = {0.0f, 1.0f, 0.0f};
+        if (fabsf(a[1]) > 0.9f) ref[0] = 1.0f, ref[1] = 0.0f;
+        float x[3] = {ref[1] * a[2] - ref[2] * a[1], ref[2] * a[0] - ref[0] * a[2], ref[0] * a[1] - ref[1] * a[0]};
+        const float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+        for (int i = 0; i < 3; i++) x[i] /= n;
+        const float y[3] = {a[1] * x[2] - a[2] * x[1], a[2] * x[0] - a[0] * x[2], a[0] * x[1] - a[1] * x[0]};
+        const float sxy = dist / (radius * cut), sz = 1.0f / cut;  // across: 1 at tan = radius / dist, at the cut
+        M4 B = identity();
+        for (int i = 0; i < 3; i++) {
+            B.m[i * 4 + 0] = x[i] * sxy;
+            B.m[i * 4 + 1] = y[i] * sxy;
+            B.m[i * 4 + 2] = a[i] * sz;
+        }
+        s.cone[e] = mul(mul(B, E), w);
+    }
+    s.coneOn = true;
+}
+
 const float* vrDrawMatrix(int eye, unsigned* id) {
     if (!s.view) {  // the scene went away mid-frame (a cut, a stage ending): the last view stays
         if (!s.drawValid) {
@@ -316,9 +451,10 @@ const float* vrDrawMatrix(int eye, unsigned* id) {
             *id = 0;
             return kZero;
         }
-    } else if (!s.drawValid || memcmp(s.lastView, s.view, sizeof s.lastView) != 0) {
+    } else if (coneMoved() | !s.drawValid || memcmp(s.lastView, s.view, sizeof s.lastView) != 0) {
         memcpy(s.lastView, s.view, sizeof s.lastView);
         const M4 w = worldFromView(s.lastView);
+        makeCones(w);
         s.draw[0] = mul(s.eyeFromWorld[0], w);
         s.draw[1] = mul(s.eyeFromWorld[1], w);
         if (s.params.table || s.params.window) {
@@ -386,14 +522,32 @@ extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int
 
 // 2.3: the right hand's ray in the world, for the first-person view (the decomp's ctrlLButtonCamera_, every frame
 // it runs): only with the diorama on (window, immersive, tabletop: the world fixed in the room)
+// 2.5: 2 with the hose (VrParams::hose: the nozzle takes the hand's angle at once, decomp-patches/zzzzzz-vr-15), 1 as
+// 2.4; and the first person follows the game's first-person view (its frames, even when the hand is not tracked)
 extern "C" int GXPC_VrAimDir(float out[3]) {
-    if (!s.on || !s.aimValid || !s.rigValid) return 0;
-    float r[3], u[3], b[3];
-    axes(s.yaw, s.pitch, r, u, b);
+    if (!s.on || !s.rigValid) return 0;
+    s.lcamHold = 3;
+    if (!s.aimValid) return 0;
+    const float* R = s.rot;  // stage from world: the world's ray is R^T d
     const float* d = s.aimStage;
-    for (int i = 0; i < 3; i++) out[i] = r[i] * d[0] + u[i] * d[1] + b[i] * d[2];
+    for (int i = 0; i < 3; i++) out[i] = R[i] * d[0] + R[3 + i] * d[1] + R[6 + i] * d[2];
     s.aimHold = 3;
+    return s.params.hose ? 2 : 1;
+}
+
+// 2.5: Mario's model left out (decomp-patches/zzzzzz-vr-15, TMario::perform): the eyes are in his head
+extern "C" int GXPC_VrHideMario(void) { return s.on && s.params.hose && ease(s.fpT) > kHideMarioAt ? 1 : 0; }
+
+// 2.5: the see-through hole: the head in the world, for the game's test of what stands between it and Mario
+// (platform/vr/vr_game.cpp; 0: no test, the hole is off or the eyes are in the first person), and its answer
+extern "C" int GXPC_VrHeadWorld(float out[3]) {
+    if (!s.on || !s.params.seeThrough || s.fpT > 0.0f || !s.headOk || !s.rigValid) return 0;
+    memcpy(out, s.headWorld, sizeof s.headWorld);
     return 1;
+}
+
+extern "C" void GXPC_VrSetMarioOccluded(int hidden) {
+    if (hidden) s.occTime = kSeeHold;
 }
 
 extern "C" int GXPC_VrCullSphere(const float* p, float radius, float farClip) {

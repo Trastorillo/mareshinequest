@@ -2407,11 +2407,14 @@ static void setImmUniform(const ShaderProgram* sp, int eye) {
     const bool booksOnly = !((g.bp[BP_CMODE0] >> 3) & 1) && !((zm & 1) && ((zm >> 4) & 1));
     const int tabOff =
         (s_vrNoClip && vrWindow()) || (booksOnly && (vrTable() || vrWindow())) || s_tabWaterPass ? 1 : 0;
-    if (sp->immId == id && sp->tabOff == tabOff) return;
+    // 2.5: the see-through hole leaves the books alone too (a cut mark or clear with its darkening kept)
+    const int key = tabOff | (booksOnly ? 2 : 0);
+    if (sp->immId == id && sp->tabOff == key) return;
     sp->immId = id;
-    sp->tabOff = tabOff;
+    sp->tabOff = key;
     glUniformMatrix4fv(sp->uImm, 1, GL_FALSE, m);
     if (sp->uTab >= 0) glUniformMatrix4fv(sp->uTab, 1, GL_FALSE, eye < 0 || tabOff ? kZero : vrTableMatrix());
+    if (sp->uCone >= 0) glUniformMatrix4fv(sp->uCone, 1, GL_FALSE, eye < 0 || booksOnly ? kZero : vrConeMatrix(eye));
 }
 
 // u_immTex: a world draw sampling a copy of the picture (water, heat haze):
