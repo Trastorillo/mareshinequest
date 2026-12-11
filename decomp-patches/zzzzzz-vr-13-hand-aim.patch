@@ -1,0 +1,33 @@
+Reason: port (Mareshine Quest): in the first-person view (Y), the right Touch's ray aims the camera, and with it Mario and FLUDD's spray, in the window, immersive and tabletop modes.
+--- a/src/Camera/CameraNotice.cpp
++++ b/src/Camera/CameraNotice.cpp
+@@ -13,6 +13,9 @@
+ #include <JSystem/JDrama/JDRNameRefGen.hpp>
+ #include <JSystem/JMath.hpp>
+ #include <Enemy/Enemy.hpp>
++#ifdef TARGET_PC
++extern "C" int GXPC_VrAimDir(float out[3]);  // platform/gx (gx_xr.cpp): the right hand's ray, world
++#endif
+ #include <sms_modhook.h>
+ 
+ static const char* dummyMactorStringValue1 = "\0\0\0\0\0\0\0\0\0\0\0";
+@@ -291,5 +294,19 @@
+ 		({ typedef __typeof__(rotateX_ByStickY_(stickY)) sms_mod_r_; void* sms_mod_t_ = SMS_MOD_SITE(0x800293B4); if (sms_mod_t_) ((__typeof__(sms_mod_as_free(static_cast<sms_mod_r_ (CPolarSubCamera::*)(float)>(&CPolarSubCamera::rotateX_ByStickY_))))sms_mod_t_)(this, stickY); else rotateX_ByStickY_(stickY); });
+ 	}
+ 
++#ifdef TARGET_PC
++	// port (Mareshine Quest): the right Touch aims the first-person view (and so FLUDD) in the VR modes: the
++	// camera looks along the hand's ray in the world (its yaw; its pitch within the mode's range)
++	{
++		float d[3];
++		if (GXPC_VrAimDir(d)) {
++			const f32 horiz = MsSqrtf(d[0] * d[0] + d[2] * d[2]);
++			mCurrentTarget.mYaw = matan(-d[2], -d[0]);
++			const s16 pitch = matan(horiz, -d[1]);
++			mCurrentTarget.unk28 = MsClamp(CLBCalcRatio(mCurrentParams->mXAngleMin, mCurrentParams->mXAngleMax, pitch),
++			                               0.0f, 1.0f);
++		}
++	}
++#endif
+ 	calcPosAndAt_();
+ }

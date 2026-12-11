@@ -103,6 +103,11 @@ struct State {
     bool drawnOk = false;
     M4 drawnStage = identity();
     float drawnMario[3] = {0, 0, 0};
+    // 2.3: the right hand's ray (stage space), and the frames the first-person view still aims with it (the world's
+    // yaw held meanwhile: turning it with the camera would turn the hand's aim with it)
+    bool aimValid = false;
+    float aimStage[3] = {0, 0, -1};
+    int aimHold = 0;
 };
 State s;
 
@@ -164,7 +169,13 @@ bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]) {
     return true;
 }
 
+void vrSetAim(bool valid, const float stageDir[3]) {
+    s.aimValid = valid;
+    if (valid) memcpy(s.aimStage, stageDir, sizeof s.aimStage);
+}
+
 void vrFrame(double dt) {
+    if (s.aimHold > 0) s.aimHold--;
     // the frame being finished was drawn with the stage-from-world of now (vrConfigure's, before the rig moves on)
     s.drawnOk = s.on && s.sceneOk && s.view && s.mario && s.rigValid;
     if (s.drawnOk) {
@@ -196,8 +207,8 @@ void vrFrame(double dt) {
         float h = fabsf(d[1]);
         if (h > kJumpDeadZone) s.pivot[1] += d[1] * (1.0f - kJumpDeadZone / h) * blend(dt, kPosHalfLife);
         else s.pivot[1] += d[1] * blend(dt, kRiseHalfLife) * (h / kJumpDeadZone);
-        // the yaw follows the game camera's (the controls stay as they are)
-        float dy = camYaw - s.yaw;
+        // the yaw follows the game camera's (the controls stay as they are); not while the hand aims (2.3)
+        float dy = s.aimHold > 0 ? 0.0f : camYaw - s.yaw;
         while (dy > 3.14159265f) dy -= 6.28318531f;
         while (dy < -3.14159265f) dy += 6.28318531f;
         s.yaw += dy * blend(dt, kYawHalfLife);
@@ -358,6 +369,18 @@ extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int
         s.mario = nullptr;
         s.cullOn = false;
     }
+}
+
+// 2.3: the right hand's ray in the world, for the first-person view (the decomp's ctrlLButtonCamera_, every frame
+// it runs): only with the diorama on (window, immersive, tabletop: the world fixed in the room)
+extern "C" int GXPC_VrAimDir(float out[3]) {
+    if (!s.on || !s.aimValid || !s.rigValid) return 0;
+    float r[3], u[3], b[3];
+    axes(s.yaw, r, u, b);
+    const float* d = s.aimStage;
+    for (int i = 0; i < 3; i++) out[i] = r[i] * d[0] + u[i] * d[1] + b[i] * d[2];
+    s.aimHold = 3;
+    return 1;
 }
 
 extern "C" int GXPC_VrCullSphere(const float* p, float radius, float farClip) {

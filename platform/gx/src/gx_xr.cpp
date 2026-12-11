@@ -1792,6 +1792,23 @@ void updateInput() {
     const bool cardTrig = s_xr.cardTrigHold || s_cardAimed;
     if (cardTrig) p.triggerRight = 0;
     placeGrips(gripL, gripR, trigL, cardTrig ? 0.0f : trigR, c, dt, p);
+    // 2.3: the right hand's ray in the diorama's stage space, for the first-person view's aim (gx_vr)
+    {
+        bool aimOk = false;
+        float stageDir[3] = {0.0f, 0.0f, -1.0f};
+        XrSpaceLocation aim{XR_TYPE_SPACE_LOCATION};
+        if (s_xr.nextImmersive && s_xr.aimSpaces[1] && s_xr.gameTime &&
+            XR_SUCCEEDED(xrLocateSpace(s_xr.aimSpaces[1], s_xr.space, s_xr.gameTime, &aim)) &&
+            (aim.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+            const XrPosef place = placeOf(s_xr.vr, modeOf(s_xr.vr));
+            const XrVector3f d = qrot(qconj(place.orientation), qrot(aim.pose.orientation, {0.0f, 0.0f, -1.0f}));
+            stageDir[0] = d.x;
+            stageDir[1] = d.y;
+            stageDir[2] = d.z;
+            aimOk = true;
+        }
+        vrSetAim(aimOk, stageDir);
+    }
     tableStick(p);
     s_xr.pad = p;
 }
