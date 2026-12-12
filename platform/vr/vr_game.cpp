@@ -19,8 +19,16 @@ extern "C" void GXPC_SetStereoFocus(float depth); // platform/gx (0: not known)
 extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int ok); // platform/gx
 extern "C" int GXPC_VrHeadWorld(const float mario[3], float out[3]); // platform/gx (2.5): the test's start, 0: none
 extern "C" void GXPC_VrSetMarioOccluded(int hidden); // platform/gx (2.5): the see-through hole opens
-extern "C" void GXPC_VrLButtonCamera(int on);
-extern "C" void GXPC_VrDemoEye(const float* eye);    // platform/gx (2.5.1): a demo camera's eye (null: none)        // platform/gx (2.5): the first-person view is on
+extern "C" void GXPC_VrLButtonCamera(int on);        // platform/gx (2.5): the first-person view is on
+
+// 2.5.1: the stage's map is there (a stage loaded, its director past its loading; its ending demos too, which
+// stageLoaded leaves out)
+static bool mapLoaded()
+{
+	return gpApplication.mAppState == TApplication::APP_STATE_GAMEPLAY && gpMarDirector
+	    && gpApplication.mDirector == (JDrama::TDirector*)gpMarDirector && gpMap && gpMap->mCollisionData
+	    && gpMarDirector->mState >= TMarDirector::STATE_UNK4;
+}
 
 // 2.5: a stage loaded and being played, paused or not (as the achievements' playing(), ach_game.cpp): before its
 // loading ends and after it ends gpMap, gpCamera and gpMarioPos still point into the last stage, freed with its heap
@@ -92,23 +100,25 @@ extern "C" void port_vr_game_frame(void)
 	// draws with the same matrix (updateDemoCamera_ makes it from its eye and
 	// the point it looks at): the VR modes stay, following that point instead
 	// of Mario, who may be far off or out of the shot
-	static float s_demoFocus[3], s_demoEye[3];
+	static float s_demoFocus[3];
 	const bool ok = gpCamera && gpMarioPos;
 	const float* focus = ok ? &gpMarioPos->x : 0;
-	const float* demoEye = 0;
 	if (ok && gpCamera->isDemoCamera()) {
 		const Vec& at = gpCamera->getUnk148Vec();
 		s_demoFocus[0] = at.x;
 		s_demoFocus[1] = at.y;
 		s_demoFocus[2] = at.z;
+		// 2.5.1: a point looked at under the ground (Delfino Plaza's cannon to Pinna Park looks down into its dome)
+		// would put the player's eyes under it with it: it is followed at the ground over it instead
+		if (mapLoaded() && gpMap->isInArea(at.x, at.z)) {
+			const Vec& eye = gpCamera->getUnk124Vec();
+			const TBGCheckData* data = 0;
+			const f32 ground = gpMap->checkGround(at.x, (eye.y > at.y ? eye.y : at.y) + 100.0f, at.z, &data);
+			if (ground > -30000.0f && at.y < ground - 10.0f)
+				s_demoFocus[1] = ground;
+		}
 		focus = s_demoFocus;
-		const Vec& eye = gpCamera->getUnk124Vec();
-		s_demoEye[0] = eye.x;
-		s_demoEye[1] = eye.y;
-		s_demoEye[2] = eye.z;
-		demoEye = s_demoEye;
 	}
-	GXPC_VrDemoEye(demoEye);
 	GXPC_SetVrScene(ok ? &gpCamera->getUnk1EC()[0][0] : 0, focus, ok);
 
 	if (stageLoaded()) {

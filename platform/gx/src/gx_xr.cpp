@@ -2714,8 +2714,9 @@ void threadFrame() {
         for (int i = 0; i < cl && layerCount < 16; i++)
             layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&cardQuads[i];
     }
-    // 2.5.1: on the coaster in the first person, a small crosshair 4 m along the right hand's ray (the rockets' way:
-    // the hand is the nozzle's angle), facing the head, over everything
+    // 2.5.1: on the coaster in the first person, a small crosshair 12 m from the eyes along the right hand's ray (the
+    // shots' way: the hand is the nozzle's angle, and the shots leave from Mario, where the eyes are), facing the
+    // head, over everything
     if (s_coasterSight && !s_panelOpen && x.aimSpaces[1]) {
         if (!x.sightSwapchain) x.sightSwapchain = makeStaticTexture(64, 64, 3);
         XrSpaceLocation aim{XR_TYPE_SPACE_LOCATION}, head{XR_TYPE_SPACE_LOCATION};
@@ -2726,7 +2727,7 @@ void threadFrame() {
             (aim.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) &&
             (head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
             const XrVector3f d = vnorm(qrot(aim.pose.orientation, {0.0f, 0.0f, -1.0f}));
-            const XrVector3f p = vadd(aim.pose.position, vscale(d, 4.0f));
+            const XrVector3f p = vadd(head.pose.position, vscale(d, 12.0f));
             const XrVector3f z = vnorm(vsub(head.pose.position, p));
             XrVector3f xa = vcross({0.0f, 1.0f, 0.0f}, z);
             if (vdot(xa, xa) < 1e-6f) xa = {1.0f, 0.0f, 0.0f};
@@ -2740,7 +2741,7 @@ void threadFrame() {
             c.subImage.imageRect = {{0, 0}, {64, 64}};
             c.pose.orientation = qfromAxes(xa, vcross(z, xa), z);
             c.pose.position = p;
-            c.size = {0.09f, 0.09f};  // about 1.3 degrees
+            c.size = {0.27f, 0.27f};  // about 1.3 degrees
             if (layerCount < 16) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&c;
         }
     }

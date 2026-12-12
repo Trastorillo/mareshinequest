@@ -83,6 +83,7 @@ const float kSeeCentre = 80.0f, kSeeRadius = 140.0f, kSeeMargin = 120.0f, kSeeHo
 const float kSeeFloor = 10.0f;  // nothing lower than this above Mario's feet is cut (the floor, the water)
 
 float ease(float t) { return t * t * (3.0f - 2.0f * t); }
+const float kWorldUp[3] = {0.0f, 1.0f, 0.0f};
 
 struct State {
     // from the game (GXPC_SetVrScene), read at the display copy and per draw
@@ -134,9 +135,7 @@ struct State {
     // 2.5.1: the frames Pinna Park's coaster is still aimed with the hand (GXPC_VrCoasterAim), its cart's heading
     // (yaw, as the rig's), and the rig's yaw from it while the world turns with the cart
     int coasterHold = 0;
-    // 2.5.1: a demo camera's eye (the world), for the view's height (vrFrame)
-    bool demoEyeOk = false;
-    float demoEye[3] = {0, 0, 0};
+    float cartUp[3] = {0, 1, 0};  // the cart's up (normalised): Mario's eyes are along it
     float cartYaw = 0.0f, coasterOff = 0.0f;
     bool coasterOn = false;
     float fpT = 0.0f;
@@ -183,8 +182,10 @@ void makeStageFromWorld() {
         // movement: the eyes fly in as the world grows about them). The yaw stays; the pitch goes flat, and the
         // window's tilt is undone (the world's up is the room's)
         const float h[3] = {s.fpHead[0] - anchor[0], s.fpHead[1] - anchor[1], s.fpHead[2] - anchor[2]};
-        const float eyes[3] = {s.mario ? s.mario[0] : s.pivot[0], (s.mario ? s.mario[1] : s.pivot[1]) + kMarioEyes,
-                               s.mario ? s.mario[2] : s.pivot[2]};
+        // (2.5.1: on the coaster along the cart's up)
+        const float* up = s.coasterHold > 0 ? s.cartUp : kWorldUp;
+        const float* feet = s.mario ? s.mario : s.pivot;
+        const float eyes[3] = {feet[0] + up[0] * kMarioEyes, feet[1] + up[1] * kMarioEyes, feet[2] + up[2] * kMarioEyes};
         for (int i = 0; i < 3; i++) {
             const float hw = s.pivot[i] + (r[i] * h[0] + u[i] * h[1] + b[i] * h[2]) / k0;
             from[i] = hw + (eyes[i] - hw) * e;
@@ -277,14 +278,7 @@ void vrFrame(double dt) {
         s.fpT = 0.0f;
         return;
     }
-    float m[3] = {s.mario[0], s.mario[1], s.mario[2]};
-    // 2.5.1: a demo camera's point looked at can be far under its eye (Delfino Plaza's cannon to Pinna Park looks
-    // down into the dome, under the ground): placed at the anchor, the player's eyes went under the ground with it.
-    // The eyes are kept no lower than the demo camera's own (the window and the immersive mode; not the table's)
-    if (s.demoEyeOk && s.headOk && !s.params.table) {
-        const float above = s.headStage[1] + s.params.height;  // the head over the anchor, m
-        if (above > 0.05f) m[1] = std::max(m[1], s.demoEye[1] - above / s.params.scale);
-    }
+    const float m[3] = {s.mario[0], s.mario[1], s.mario[2]};
     const float camYaw = cameraYaw(s.view);
     const float camPitch = s.params.followPitch ? cameraPitch(s.view) : 0.0f;
     float d[3] = {m[0] - s.pivot[0], m[1] - s.pivot[1], m[2] - s.pivot[2]};
@@ -567,11 +561,15 @@ extern "C" int GXPC_VrAimDir(float out[3]) {
 }
 
 // 2.5.1: the hose on Pinna Park's coaster (decomp-patches/zzzzzz-vr-16): as GXPC_VrAimDir, with the cart's forward
-// (its heading turns the world in the first person); only with the hose (0 otherwise: the coaster as 2.5)
-extern "C" int GXPC_VrCoasterAim(const float cartForward[3], float out[3]) {
+// (its heading turns the world in the first person) and up (Mario's eyes are along it); only with the hose (0
+// otherwise: the coaster as 2.5)
+extern "C" int GXPC_VrCoasterAim(const float cartForward[3], const float cartUp[3], float out[3]) {
     if (!s.on || !s.rigValid || !s.params.hose) return 0;
     s.lcamHold = 3;
     s.coasterHold = 3;
+    const float n = sqrtf(cartUp[0] * cartUp[0] + cartUp[1] * cartUp[1] + cartUp[2] * cartUp[2]);
+    if (n > 1e-6f)
+        for (int i = 0; i < 3; i++) s.cartUp[i] = cartUp[i] / n;
     if (cartForward[0] * cartForward[0] + cartForward[2] * cartForward[2] > 1e-8f)
         s.cartYaw = atan2f(cartForward[0], -cartForward[2]);
     if (!s.aimValid) return 0;
@@ -617,11 +615,6 @@ extern "C" void GXPC_VrLButtonCamera(int on) {
 
 extern "C" void GXPC_VrSetMarioOccluded(int hidden) {
     if (hidden) s.occTime = kSeeHold;
-}
-
-extern "C" void GXPC_VrDemoEye(const float* eye) {
-    s.demoEyeOk = eye != nullptr;
-    if (eye) memcpy(s.demoEye, eye, sizeof s.demoEye);
 }
 
 extern "C" int GXPC_VrCullSphere(const float* p, float radius, float farClip) {
