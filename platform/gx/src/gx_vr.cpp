@@ -141,6 +141,7 @@ struct State {
     // (yaw, as the rig's), and the rig's yaw from it while the world turns with the cart
     int coasterHold = 0;
     float cartUp[3] = {0, 1, 0};  // the cart's up (normalised): Mario's eyes are along it
+    float cartFwd[3] = {0, 0, 1};  // its forward (normalised): with the up, the whole cart's turn the world takes
     // (coasterOn: kept from the first person's start on the coaster to its end, whatever the hand's frames)
     float cartYaw = 0.0f, coasterOff = 0.0f;
     bool coasterOn = false;
@@ -175,6 +176,86 @@ void axes(float yaw, float pitch, float r[3], float u[3], float b[3]) {
     u[0] = sy * sp, u[1] = cp, u[2] = -cy * sp;    // right x forward
 }
 
+// A rotation's quaternion (w, x, y, z) from its matrix (m[row * 3 + col]) and back, the same convention both ways.
+void quatOf(const float* m, float q[4]) {
+    const float t = m[0] + m[4] + m[8];
+    if (t > 0.0f) {
+        const float r = sqrtf(1.0f + t) * 2.0f;
+        q[0] = 0.25f * r, q[1] = (m[7] - m[5]) / r, q[2] = (m[2] - m[6]) / r, q[3] = (m[3] - m[1]) / r;
+    } else if (m[0] > m[4] && m[0] > m[8]) {
+        const float r = sqrtf(1.0f + m[0] - m[4] - m[8]) * 2.0f;
+        q[0] = (m[7] - m[5]) / r, q[1] = 0.25f * r, q[2] = (m[1] + m[3]) / r, q[3] = (m[2] + m[6]) / r;
+    } else if (m[4] > m[8]) {
+        const float r = sqrtf(1.0f + m[4] - m[0] - m[8]) * 2.0f;
+        q[0] = (m[2] - m[6]) / r, q[1] = (m[1] + m[3]) / r, q[2] = 0.25f * r, q[3] = (m[5] + m[7]) / r;
+    } else {
+        const float r = sqrtf(1.0f + m[8] - m[0] - m[4]) * 2.0f;
+        q[0] = (m[3] - m[1]) / r, q[1] = (m[2] + m[6]) / r, q[2] = (m[5] + m[7]) / r, q[3] = 0.25f * r;
+    }
+}
+
+void matOf(const float q[4], float* m) {
+    const float w = q[0], x = q[1], y = q[2], z = q[3];
+    m[0] = 1 - 2 * (y * y + z * z), m[1] = 2 * (x * y - z * w), m[2] = 2 * (x * z + y * w);
+    m[3] = 2 * (x * y + z * w), m[4] = 1 - 2 * (x * x + z * z), m[5] = 2 * (y * z - x * w);
+    m[6] = 2 * (x * z - y * w), m[7] = 2 * (y * z + x * w), m[8] = 1 - 2 * (x * x + y * y);
+}
+
+// out = the turn a part of the way t from a to b (the shorter way; 3x3, rows)
+void slerpRot(const float* a, const float* b, float t, float* out) {
+    float qa[4], qb[4], q[4];
+    quatOf(a, qa);
+    quatOf(b, qb);
+    float d = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (d < 0.0f) {
+        d = -d;
+        for (float& c : qb) c = -c;
+    }
+    float wa = 1.0f - t, wb = t;
+    if (d < 0.9995f) {
+        const float th = acosf(d), sn = sinf(th);
+        wa = sinf((1.0f - t) * th) / sn;
+        wb = sinf(t * th) / sn;
+    }
+    float n = 0.0f;
+    for (int i = 0; i < 4; i++) q[i] = qa[i] * wa + qb[i] * wb, n += q[i] * q[i];
+    n = sqrtf(n);
+    for (float& c : q) c /= n;
+    matOf(q, out);
+}
+
+// 2.5.1: the rig's turn fixed to the coaster's seat (the cart's whole frame: its loops, climbs and tilts): the stage's
+// forward is the cart's turned by coasterOff about its up (the left stick's turns), its up the cart's; the window's
+// tilt undone as in the first person (rows: the world's axes for stage X, Y, Z)
+void cartRot(float* R) {
+    const float* f = s.cartFwd;
+    float u[3] = {s.cartUp[0], s.cartUp[1], s.cartUp[2]};
+    const float fu = f[0] * u[0] + f[1] * u[1] + f[2] * u[2];
+    float n = 0.0f;
+    for (int i = 0; i < 3; i++) u[i] -= f[i] * fu, n += u[i] * u[i];
+    n = sqrtf(n);
+    if (n < 1e-4f) {  // up along forward (not a cart's): the world's
+        u[0] = 0, u[1] = 1, u[2] = 0;
+    } else {
+        for (float& c : u) c /= n;
+    }
+    const float rt[3] = {f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0]};
+    float lr[3], lu[3], lb[3];  // in the cart's axes (right, up, back: forward is -back)
+    axes(s.coasterOff, 0.0f, lr, lu, lb);
+    float r[3], up[3], b[3];
+    for (int i = 0; i < 3; i++) {
+        r[i] = lr[0] * rt[i] + lr[1] * u[i] - lr[2] * f[i];
+        up[i] = lu[0] * rt[i] + lu[1] * u[i] - lu[2] * f[i];
+        b[i] = lb[0] * rt[i] + lb[1] * u[i] - lb[2] * f[i];
+    }
+    const float a = s.params.level, ca = cosf(a), sa = sinf(a);
+    for (int c = 0; c < 3; c++) {
+        R[c] = r[c];
+        R[3 + c] = ca * up[c] - sa * b[c];
+        R[6 + c] = sa * up[c] + ca * b[c];
+    }
+}
+
 void makeStageFromWorld() {
     float r[3], u[3], b[3];
     axes(s.yaw, s.pitch, r, u, b);
@@ -206,6 +287,12 @@ void makeStageFromWorld() {
             R[c] = r[c];
             R[3 + c] = ca * u[c] - sa * b[c];
             R[6 + c] = sa * u[c] + ca * b[c];
+        }
+        // 2.5.1: on the coaster the turn goes over to the seat's as the eyes fly in (and back as they fly out)
+        if (s.coasterOn) {
+            float C[9];
+            cartRot(C);
+            slerpRot(R, C, e, R);
         }
     }
     M4 m = identity();
@@ -342,10 +429,11 @@ void vrFrame(double dt) {
         // 2.3.2: the pitch as the yaw (back to flat when not followed); held too while the hand aims
         if (!hold) s.pitch += (camPitch - s.pitch) * blend(dt, kYawHalfLife);
     }
-    // 2.5.1: on the coaster in the first person the world turns with the cart's heading (the cart's own frame, never
-    // Mario's turn in it: the cart stays still about the player), at once (no smoothing; only its yaw: its climbs and
-    // tilts leave the horizon still), from where it was, plus the left stick's turns (coasterOff, vrCoasterStick).
-    // Kept to the first person's end (a frame without the hand's call does not let the world go)
+    // 2.5.1: on the coaster in the first person the world turns with the cart (its own frame, never Mario's turn in
+    // it: the cart stays still about the player), at once: its whole turn, loops too (cartRot, makeStageFromWorld),
+    // from the heading it had, plus the left stick's turns about its up (coasterOff, vrCoasterStick). The yaw here
+    // is the heading's (kept while the cart is steep or upside down), for the moves in and out. Kept to the first
+    // person's end (a frame without the hand's call does not let the world go)
     if (s.fpT > 0.0f && (s.coasterOn || s.coasterHold > 0)) {
         if (!s.coasterOn) s.coasterOff = s.yaw - s.cartYaw;
         s.coasterOn = true;
@@ -610,8 +698,14 @@ extern "C" int GXPC_VrCoasterAim(const float cartForward[3], const float cartUp[
     const float n = sqrtf(cartUp[0] * cartUp[0] + cartUp[1] * cartUp[1] + cartUp[2] * cartUp[2]);
     if (n > 1e-6f)
         for (int i = 0; i < 3; i++) s.cartUp[i] = cartUp[i] / n;
-    if (cartForward[0] * cartForward[0] + cartForward[2] * cartForward[2] > 1e-8f)
-        s.cartYaw = atan2f(cartForward[0], -cartForward[2]);
+    const float nf2 = cartForward[0] * cartForward[0] + cartForward[1] * cartForward[1] + cartForward[2] * cartForward[2];
+    if (nf2 > 1e-12f) {
+        const float nf = sqrtf(nf2);
+        for (int i = 0; i < 3; i++) s.cartFwd[i] = cartForward[i] / nf;
+        // the heading: only while the cart is not steep nor upside down (it flips in a loop)
+        if (cartForward[0] * cartForward[0] + cartForward[2] * cartForward[2] > 0.09f * nf2 && s.cartUp[1] > 0.0f)
+            s.cartYaw = atan2f(cartForward[0], -cartForward[2]);
+    }
     if (!s.aimValid) return 0;
     const float* R = s.rot;
     const float* d = s.aimStage;
