@@ -19,7 +19,8 @@ extern "C" void GXPC_SetStereoFocus(float depth); // platform/gx (0: not known)
 extern "C" void GXPC_SetVrScene(const float* viewMtx, const float* marioPos, int ok); // platform/gx
 extern "C" int GXPC_VrHeadWorld(const float mario[3], float out[3]); // platform/gx (2.5): the test's start, 0: none
 extern "C" void GXPC_VrSetMarioOccluded(int hidden); // platform/gx (2.5): the see-through hole opens
-extern "C" void GXPC_VrLButtonCamera(int on);        // platform/gx (2.5): the first-person view is on
+extern "C" void GXPC_VrLButtonCamera(int on);
+extern "C" void GXPC_VrDemoEye(const float* eye);    // platform/gx (2.5.1): a demo camera's eye (null: none)        // platform/gx (2.5): the first-person view is on
 
 // 2.5: a stage loaded and being played, paused or not (as the achievements' playing(), ach_game.cpp): before its
 // loading ends and after it ends gpMap, gpCamera and gpMarioPos still point into the last stage, freed with its heap
@@ -91,20 +92,28 @@ extern "C" void port_vr_game_frame(void)
 	// draws with the same matrix (updateDemoCamera_ makes it from its eye and
 	// the point it looks at): the VR modes stay, following that point instead
 	// of Mario, who may be far off or out of the shot
-	static float s_demoFocus[3];
+	static float s_demoFocus[3], s_demoEye[3];
 	const bool ok = gpCamera && gpMarioPos;
 	const float* focus = ok ? &gpMarioPos->x : 0;
+	const float* demoEye = 0;
 	if (ok && gpCamera->isDemoCamera()) {
 		const Vec& at = gpCamera->getUnk148Vec();
 		s_demoFocus[0] = at.x;
 		s_demoFocus[1] = at.y;
 		s_demoFocus[2] = at.z;
 		focus = s_demoFocus;
+		const Vec& eye = gpCamera->getUnk124Vec();
+		s_demoEye[0] = eye.x;
+		s_demoEye[1] = eye.y;
+		s_demoEye[2] = eye.z;
+		demoEye = s_demoEye;
 	}
+	GXPC_VrDemoEye(demoEye);
 	GXPC_SetVrScene(ok ? &gpCamera->getUnk1EC()[0][0] : 0, focus, ok);
 
 	if (stageLoaded()) {
-		GXPC_VrLButtonCamera(gpCamera->isLButtonCamera() ? 1 : 0);
+		// (2.5.1: Pinna Park's coaster's own first-person view too)
+		GXPC_VrLButtonCamera(gpCamera->isLButtonCamera() || gpCamera->isJetCoaster1stCamera() ? 1 : 0);
 		if (gpMarDirector->mState == TMarDirector::STATE_UNK4 && !gpCamera->isDemoCamera() && marioOccluded())
 			GXPC_VrSetMarioOccluded(1);
 	}

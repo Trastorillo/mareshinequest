@@ -64,6 +64,8 @@ bool vrAiming();
 // 2.5: the first person's share now (vrFrame): 0 the diorama, 1 the eyes in Mario's head, between: the move in or
 // out (the world's cuts, the table's and the window's, are left out from its start to its end)
 float vrFirstPerson();
+// 2.5.1: Pinna Park's coaster aimed with the hand in the first person (the hose): the crosshair is shown
+bool vrCoasterSight();
 // 2.5: the see-through cone (u_cone) for eye `eye`'s world draws, from the game view (the same id as vrDrawMatrix's):
 // its xy within +-z (z within 0..1, 1 just in front of Mario) is inside the hole, w the height above Mario's feet
 // (nothing under them is cut); zero when there is none

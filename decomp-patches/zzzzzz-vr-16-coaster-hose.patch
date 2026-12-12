@@ -1,0 +1,90 @@
+Reason: port (Mareshine Quest) 2.5.1: the hose on Pinna Park's coaster: in its first-person view the right Touch's ray turns Mario in the cart and sets FLUDD's pitch at once; hidden in the first person, his cart is still drawn.
+--- a/src/Camera/CameraJetCoaster.cpp
++++ b/src/Camera/CameraJetCoaster.cpp
+@@ -21,6 +21,12 @@
+ #include <MSound/MSSetSound.hpp>
+ #include <MSound/MSoundBGM.hpp>
+ #include <sms_modhook.h>
++#ifdef TARGET_PC
++#include <math.h>
++// platform/gx (gx_vr.cpp), 2.5.1: the right hand's ray in the world on Pinna Park's coaster (the cart's forward given),
++// with the hose (SMS_VR_AIM_MODE manguera) only; 0: none
++extern "C" int GXPC_VrCoasterAim(const float cartForward[3], float out[3]);
++#endif
+ 
+ // NOTE: it is weak but I don't want to put it in the header since it's pretty
+ // big and only used in one function. Also, dunno even if the size is correct
+@@ -130,6 +136,37 @@
+ 			({ typedef __typeof__(rotateX_ByStickY_(stickY)) sms_mod_r_; void* sms_mod_t_ = SMS_MOD_SITE(0x80031104); if (sms_mod_t_) ((__typeof__(sms_mod_as_free(static_cast<sms_mod_r_ (CPolarSubCamera::*)(float)>(&CPolarSubCamera::rotateX_ByStickY_))))sms_mod_t_)(this, stickY); else rotateX_ByStickY_(stickY); });
+ 			mCurrentTarget.mPitch = calcAngleXFromXRotRatio_();
+ 			mCurrentTarget.mYaw   = gpMarioOriginal->mToroccoAngle;
++#ifdef TARGET_PC
++			// port (Mareshine Quest) 2.5.1: the hose on the coaster: the right Touch's ray, in the cart's frame, is
++			// Mario's turn on it (mToroccoAngle, the left stick's before: TMario::thinkTorocco leaves it then) and
++			// FLUDD's pitch (this target pitch, TNozzleBase::calcGunAngle), at once and past the camera's range
++			{
++				MtxPtr cart = getToroccoMtx_();
++				float ax[3] = {cart[0][0], cart[1][0], cart[2][0]};
++				float ay[3] = {cart[0][1], cart[1][1], cart[2][1]};
++				float az[3] = {cart[0][2], cart[1][2], cart[2][2]};
++				float d[3];
++				if (GXPC_VrCoasterAim(az, d)) {
++					const float nx = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
++					const float ny = sqrtf(ay[0] * ay[0] + ay[1] * ay[1] + ay[2] * ay[2]);
++					const float nz = sqrtf(az[0] * az[0] + az[1] * az[1] + az[2] * az[2]);
++					const float lx = (d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]) / (nx > 1e-6f ? nx : 1.0f);
++					const float ly = (d[0] * ay[0] + d[1] * ay[1] + d[2] * ay[2]) / (ny > 1e-6f ? ny : 1.0f);
++					const float lz = (d[0] * az[0] + d[1] * az[1] + d[2] * az[2]) / (nz > 1e-6f ? nz : 1.0f);
++					const float k = 32768.0f / 3.14159265f;
++					const s16 yaw = (s16)(int)(atan2f(lx, lz) * k);
++					float pitch = atan2f(-ly, sqrtf(lx * lx + lz * lz)) * k;  // down: positive
++					const float kPitchLimit = 13312.0f;  // 0x3400, as the hose's (zzzzzz-vr-15)
++					pitch = pitch > kPitchLimit ? kPitchLimit : pitch < -kPitchLimit ? -kPitchLimit : pitch;
++					gpMarioOriginal->mToroccoAngle = yaw;
++					mCurrentTarget.mYaw   = yaw;
++					mCurrentTarget.mPitch = (s16)(int)pitch;
++					mCurrentTarget.unk28 = MsClamp(CLBCalcRatio(mCurrentParams->mXAngleMin, mCurrentParams->mXAngleMax,
++					                                            mCurrentTarget.mPitch),
++					                               0.0f, 1.0f);
++				}
++			}
++#endif
+ 		}
+ 
+ 		newTarget = mCurrentTarget.mTarget;
+--- a/src/Player/MarioMain.cpp
++++ b/src/Player/MarioMain.cpp
+@@ -242,6 +242,11 @@
+ 			if (!(this == gpMarioOriginal && GXPC_VrHideMario()))
+ #endif
+ 			({ typedef __typeof__(entryModels(graphics)) sms_mod_r_; void* sms_mod_t_ = SMS_MOD_SITE(0x8024D6D0); if (sms_mod_t_) ((__typeof__(sms_mod_as_free(static_cast<sms_mod_r_ (TMario::*)(JDrama::TGraphics*)>(&TMario::entryModels))))sms_mod_t_)(this, graphics); else entryModels(graphics); });
++#ifdef TARGET_PC
++			// 2.5.1: hidden in the first person, his coaster cart is still drawn (the player rides in it)
++			else if (mStatus == MARIO_STATUS_TOROCCO)
++				mTorocco->perform(CUE_ENTRY, graphics);
++#endif
+ 			mYoshi->entry();
+ 
+ 			if (isSinking() == FALSE)
+--- a/src/Player/MarioMove.cpp
++++ b/src/Player/MarioMove.cpp
+@@ -25,6 +25,8 @@
+ #ifdef TARGET_PC
+ #include <sms_modhook.h>
+ #include <sms_modhook.h>
++// platform/gx (gx_vr.cpp), 2.5.1: the right hand turns Mario on the coaster (CameraJetCoaster.cpp), not the stick
++extern "C" int GXPC_VrCoasterHand(void);
+ #endif
+ 
+ f32 TMario::getJumpAccelControl() const
+@@ -2617,6 +2619,10 @@
+ 
+ void TMario::thinkTorocco()
+ {
++#ifdef TARGET_PC
++	if (GXPC_VrCoasterHand())
++		return;
++#endif
+ 	mToroccoAngle += unk108->mStickHS16 * mDeParams.mToroccoRotSp.get();
+ }
+ 

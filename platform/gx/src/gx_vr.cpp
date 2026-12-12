@@ -131,6 +131,14 @@ struct State {
     // 2.5: the first person (VrParams::hose): the frames the game's first-person view still runs (GXPC_VrAimDir),
     // the move's share (0 to 1), the head's stage place as it began (Mario's eyes land there) and its scale
     int lcamHold = 0;
+    // 2.5.1: the frames Pinna Park's coaster is still aimed with the hand (GXPC_VrCoasterAim), its cart's heading
+    // (yaw, as the rig's), and the rig's yaw from it while the world turns with the cart
+    int coasterHold = 0;
+    // 2.5.1: a demo camera's eye (the world), for the view's height (vrFrame)
+    bool demoEyeOk = false;
+    float demoEye[3] = {0, 0, 0};
+    float cartYaw = 0.0f, coasterOff = 0.0f;
+    bool coasterOn = false;
     float fpT = 0.0f;
     float fpHead[3] = {0, 0, 0};
     float fpScale = 0.01f;
@@ -233,6 +241,8 @@ bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]) {
 
 bool vrAiming() { return s.aimHold > 0; }
 
+bool vrCoasterSight() { return s.on && s.params.hose && s.coasterHold > 0 && s.fpT >= 1.0f; }
+
 float vrFirstPerson() { return s.fpT; }
 
 const float* vrConeMatrix(int eye) {
@@ -248,6 +258,7 @@ void vrSetAim(bool valid, const float stageDir[3]) {
 void vrFrame(double dt) {
     if (s.aimHold > 0) s.aimHold--;
     if (s.lcamHold > 0) s.lcamHold--;
+    if (s.coasterHold > 0) s.coasterHold--;
     // 2.5: the see-through hole opens while Mario is hidden (a little after), and closes
     {
         const float step = float(std::min(dt, 0.1)) / kSeeFade;
@@ -266,7 +277,14 @@ void vrFrame(double dt) {
         s.fpT = 0.0f;
         return;
     }
-    const float m[3] = {s.mario[0], s.mario[1], s.mario[2]};
+    float m[3] = {s.mario[0], s.mario[1], s.mario[2]};
+    // 2.5.1: a demo camera's point looked at can be far under its eye (Delfino Plaza's cannon to Pinna Park looks
+    // down into the dome, under the ground): placed at the anchor, the player's eyes went under the ground with it.
+    // The eyes are kept no lower than the demo camera's own (the window and the immersive mode; not the table's)
+    if (s.demoEyeOk && s.headOk && !s.params.table) {
+        const float above = s.headStage[1] + s.params.height;  // the head over the anchor, m
+        if (above > 0.05f) m[1] = std::max(m[1], s.demoEye[1] - above / s.params.scale);
+    }
     const float camYaw = cameraYaw(s.view);
     const float camPitch = s.params.followPitch ? cameraPitch(s.view) : 0.0f;
     float d[3] = {m[0] - s.pivot[0], m[1] - s.pivot[1], m[2] - s.pivot[2]};
@@ -298,6 +316,15 @@ void vrFrame(double dt) {
         s.yaw += dy * blend(dt, kYawHalfLife);
         // 2.3.2: the pitch as the yaw (back to flat when not followed); held too while the hand aims
         if (!hold) s.pitch += (camPitch - s.pitch) * blend(dt, kYawHalfLife);
+    }
+    // 2.5.1: on the coaster in the first person the world turns with the cart's heading, as the game's camera does,
+    // at once (no smoothing; only its yaw: its climbs and tilts leave the horizon still), from where it was
+    if (s.coasterHold > 0 && s.fpT > 0.0f) {
+        if (!s.coasterOn) s.coasterOff = s.yaw - s.cartYaw;
+        s.coasterOn = true;
+        s.yaw = s.cartYaw + s.coasterOff;
+    } else {
+        s.coasterOn = false;
     }
     // 2.5: the first person while the game's first-person view runs (the hose), in over kFpTime and out the same way.
     // Its scale puts Mario's eyes at the player's height above the floor (a game unit is about a centimetre; 1.55 m
@@ -539,6 +566,27 @@ extern "C" int GXPC_VrAimDir(float out[3]) {
     return s.params.hose ? 2 : 1;
 }
 
+// 2.5.1: the hose on Pinna Park's coaster (decomp-patches/zzzzzz-vr-16): as GXPC_VrAimDir, with the cart's forward
+// (its heading turns the world in the first person); only with the hose (0 otherwise: the coaster as 2.5)
+extern "C" int GXPC_VrCoasterAim(const float cartForward[3], float out[3]) {
+    if (!s.on || !s.rigValid || !s.params.hose) return 0;
+    s.lcamHold = 3;
+    s.coasterHold = 3;
+    if (cartForward[0] * cartForward[0] + cartForward[2] * cartForward[2] > 1e-8f)
+        s.cartYaw = atan2f(cartForward[0], -cartForward[2]);
+    if (!s.aimValid) return 0;
+    const float* R = s.rot;
+    const float* d = s.aimStage;
+    for (int i = 0; i < 3; i++) out[i] = R[i] * d[0] + R[3 + i] * d[1] + R[6 + i] * d[2];
+    s.aimHold = 3;
+    return 1;
+}
+
+// 2.5.1: the hand turns Mario on the coaster this frame (TMario::thinkTorocco leaves the stick's turn)
+extern "C" int GXPC_VrCoasterHand(void) {
+    return s.on && s.params.hose && s.coasterHold > 0 && s.aimHold > 0 ? 1 : 0;
+}
+
 // 2.5: Mario's model left out (decomp-patches/zzzzzz-vr-15, TMario::perform): the eyes are in his head
 extern "C" int GXPC_VrHideMario(void) { return s.on && s.params.hose && ease(s.fpT) > kHideMarioAt ? 1 : 0; }
 
@@ -569,6 +617,11 @@ extern "C" void GXPC_VrLButtonCamera(int on) {
 
 extern "C" void GXPC_VrSetMarioOccluded(int hidden) {
     if (hidden) s.occTime = kSeeHold;
+}
+
+extern "C" void GXPC_VrDemoEye(const float* eye) {
+    s.demoEyeOk = eye != nullptr;
+    if (eye) memcpy(s.demoEye, eye, sizeof s.demoEye);
 }
 
 extern "C" int GXPC_VrCullSphere(const float* p, float radius, float farClip) {

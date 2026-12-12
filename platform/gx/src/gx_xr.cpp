@@ -319,6 +319,7 @@ struct Xr {
     float dist0 = 0.0f, size0 = 1.0f, depth0 = 1.0f, lineYaw0 = 0.0f, handPitch0 = 0.0f;
     // the XR thread's pictures and the panel's pointer
     XrSwapchain frameSwapchain = XR_NULL_HANDLE, raySwapchain = XR_NULL_HANDLE, cursorSwapchain = XR_NULL_HANDLE;
+    XrSwapchain sightSwapchain = XR_NULL_HANDLE;  // 2.5.1: the coaster's crosshair
     bool frameTried = false;
     int activeHand = 1;
     bool trigWas[2] = {true, true};
@@ -605,6 +606,7 @@ std::atomic_bool s_panelOpen{false};    // the XR thread's: the controllers are 
 std::mutex s_cardLock;
 std::string s_cardKind, s_cardLine;
 std::atomic_bool s_cardPress{false};  // the game thread's: a press on the letter, for Java
+std::atomic_bool s_coasterSight{false};  // 2.5.1: the game thread's: the coaster's crosshair, for the XR thread
 std::atomic_bool s_cardAimed{false};  // the XR thread's: the right hand's ray is on the letter
 std::atomic_bool s_cardBump{false};   // the game thread's press, for the XR thread's tick and bump
 
@@ -2132,6 +2134,15 @@ void main() {
         o_color = vec4(c, 1.0);
         return;
     }
+    if (u_mode == 3) {  // 2.5.1: the crosshair: a white ring and dot, outlined in black
+        float r = length(v_uv - 0.5) * 2.0;
+        float white = (1.0 - smoothstep(0.08, 0.16, r)) + smoothstep(0.52, 0.6, r) * (1.0 - smoothstep(0.72, 0.8, r));
+        float shape = (1.0 - smoothstep(0.22, 0.3, r)) + smoothstep(0.38, 0.46, r) * (1.0 - smoothstep(0.86, 0.94, r));
+        white = min(white, 1.0);
+        shape = max(min(shape, 1.0), white);
+        o_color = vec4(vec3(white), shape) * 0.9;  // premultiplied: white over a dark rim
+        return;
+    }
     float a;
     if (u_mode == 0) {
         float r = length(v_uv - 0.5) * 2.0;
@@ -2541,7 +2552,7 @@ void threadFrame() {
     XrCompositionLayerProjectionView projViews[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                                      {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
     XrCompositionLayerQuad hud{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    XrCompositionLayerQuad extra[8];  // the window's frame, the panel, its ray and cursor
+    XrCompositionLayerQuad extra[10];  // the window's frame, the panel, its ray and cursor, the coaster's crosshair
     int extraCount = 0;
     // 2.1: the update letter at the top right corner of the window or the screen (cardAt's orientation is theirs)
     XrCompositionLayerQuad cardQuads[2];
@@ -2702,6 +2713,36 @@ void threadFrame() {
         const int cl = cardLayers(cardShow, cardAt, cardWidth, cardQuads);
         for (int i = 0; i < cl && layerCount < 16; i++)
             layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&cardQuads[i];
+    }
+    // 2.5.1: on the coaster in the first person, a small crosshair 4 m along the right hand's ray (the rockets' way:
+    // the hand is the nozzle's angle), facing the head, over everything
+    if (s_coasterSight && !s_panelOpen && x.aimSpaces[1]) {
+        if (!x.sightSwapchain) x.sightSwapchain = makeStaticTexture(64, 64, 3);
+        XrSpaceLocation aim{XR_TYPE_SPACE_LOCATION}, head{XR_TYPE_SPACE_LOCATION};
+        const XrTime time = x.frame.predictedDisplayTime;
+        if (x.sightSwapchain && x.viewSpace && XR_SUCCEEDED(xrLocateSpace(x.aimSpaces[1], x.space, time, &aim)) &&
+            XR_SUCCEEDED(xrLocateSpace(x.viewSpace, x.space, time, &head)) &&
+            (aim.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
+            (aim.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) &&
+            (head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
+            const XrVector3f d = vnorm(qrot(aim.pose.orientation, {0.0f, 0.0f, -1.0f}));
+            const XrVector3f p = vadd(aim.pose.position, vscale(d, 4.0f));
+            const XrVector3f z = vnorm(vsub(head.pose.position, p));
+            XrVector3f xa = vcross({0.0f, 1.0f, 0.0f}, z);
+            if (vdot(xa, xa) < 1e-6f) xa = {1.0f, 0.0f, 0.0f};
+            xa = vnorm(xa);
+            XrCompositionLayerQuad& c = extra[extraCount++];
+            c = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+            c.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            c.space = x.space;
+            c.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            c.subImage.swapchain = x.sightSwapchain;
+            c.subImage.imageRect = {{0, 0}, {64, 64}};
+            c.pose.orientation = qfromAxes(xa, vcross(z, xa), z);
+            c.pose.position = p;
+            c.size = {0.09f, 0.09f};  // about 1.3 degrees
+            if (layerCount < 16) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&c;
+        }
     }
     const int panelFirst = extraCount;
     extraCount += panelLayers(&extra[extraCount]);
@@ -2919,6 +2960,7 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
         vrConfigure(false, none, none, VrParams());
     }
     s_xr.nextImmersive = imm;
+    s_coasterSight = imm && vrCoasterSight();
     s_xr.nextTable = imm && vr.table && !fp;
     s_xr.nextWindow = imm && mode == kModeWindow && !fp;
     s_xr.nextWindowPose = place;
