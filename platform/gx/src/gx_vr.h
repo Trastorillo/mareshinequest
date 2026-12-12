@@ -66,6 +66,9 @@ bool vrAiming();
 float vrFirstPerson();
 // 2.5.1: Pinna Park's coaster aimed with the hand in the first person (the hose): the crosshair is shown
 bool vrCoasterSight();
+// 2.5.1: the left stick's x (-100..100) on the coaster in the first person: a 30 degree turn of the player in the cart
+// each push past the dead zone (again once let back); true: the stick is taken (the game gets none of it)
+bool vrCoasterStick(int stickX);
 // 2.5: the see-through cone (u_cone) for eye `eye`'s world draws, from the game view (the same id as vrDrawMatrix's):
 // its xy within +-z (z within 0..1, 1 just in front of Mario) is inside the hole, w the height above Mario's feet
 // (nothing under them is cut); zero when there is none

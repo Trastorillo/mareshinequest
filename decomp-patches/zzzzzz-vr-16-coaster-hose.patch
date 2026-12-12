@@ -1,4 +1,4 @@
-Reason: port (Mareshine Quest) 2.5.1: the hose on Pinna Park's coaster: in its first-person view the right Touch's ray turns Mario in the cart and sets FLUDD's pitch at once; hidden in the first person, his cart is still drawn.
+Reason: port (Mareshine Quest) 2.5.1: the hose on Pinna Park's coaster: in its first-person view the right Touch's ray turns Mario in the cart and sets FLUDD's pitch at once; hidden in the first person, his cart is still drawn and FLUDD (held before the eyes) is not.
 --- a/src/Camera/CameraJetCoaster.cpp
 +++ b/src/Camera/CameraJetCoaster.cpp
 @@ -21,6 +21,12 @@
@@ -56,7 +56,18 @@ Reason: port (Mareshine Quest) 2.5.1: the hose on Pinna Park's coaster: in its f
  		newTarget = mCurrentTarget.mTarget;
 --- a/src/Player/MarioMain.cpp
 +++ b/src/Player/MarioMain.cpp
-@@ -242,6 +242,11 @@
+@@ -225,6 +225,10 @@
+ 			addDamageFog(graphics);
+ 
+ #ifdef TARGET_PC
++			// 2.5.1: on the coaster in the first person FLUDD (held up before the eyes) is left out too; it still fires
++			if (!(this == gpMarioOriginal && mStatus == MARIO_STATUS_TOROCCO && GXPC_VrHideMario()))
++#endif
++#ifdef TARGET_PC
+ 			// BetterSunshineEngine (isYoshiMaintainFluddModel, retail
+ 			// 0x8024D68C, with the word at 0x8024D690: cmpwi r3, 0): its
+ 			// result (it reads this from r31) replaces the FLUDD flag test.
+@@ -242,6 +246,11 @@
  			if (!(this == gpMarioOriginal && GXPC_VrHideMario()))
  #endif
  			({ typedef __typeof__(entryModels(graphics)) sms_mod_r_; void* sms_mod_t_ = SMS_MOD_SITE(0x8024D6D0); if (sms_mod_t_) ((__typeof__(sms_mod_as_free(static_cast<sms_mod_r_ (TMario::*)(JDrama::TGraphics*)>(&TMario::entryModels))))sms_mod_t_)(this, graphics); else entryModels(graphics); });

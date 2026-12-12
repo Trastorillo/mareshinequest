@@ -1849,6 +1849,8 @@ void updateInput() {
         }
         vrSetAim(aimOk, stageDir);
     }
+    // 2.5.1: on the coaster in the first person the left stick turns the player in the cart (30 degree steps), only
+    if (vrCoasterStick(p.stickX)) p.stickX = p.stickY = 0;
     tableStick(p);
     s_xr.pad = p;
 }

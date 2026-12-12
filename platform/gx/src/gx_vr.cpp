@@ -76,6 +76,9 @@ const float kPosHalfLife = 0.12f, kRiseHalfLife = 0.25f, kYawHalfLife = 0.35f;
 const float kFpTime = 0.3f;      // seconds of the move in (and out)
 const float kMarioEyes = 120.0f; // Mario's eyes above his feet, game units (he is about 160 tall)
 const float kHideMarioAt = 0.6f; // his model left out past this share of the move (the eyes nearly in his head)
+const float kCoasterScale = 0.75f;  // 2.5.1: the coaster's first person: the world a quarter smaller (the player bigger)
+const float kSnapTurn = 0.5235988f; // 2.5.1: the coaster's turn with the left stick (30 degrees)
+const int kSnapPush = 60, kSnapRearm = 30;  // its stick: past this it turns, under this it may again
 // 2.5: the see-through hole (VrParams::seeThrough), game units: its middle above Mario's feet, its radius there (the
 // outer 0.3 of it dithered), how far in front of that middle the cut stops (Mario, FLUDD, the ground at his feet
 // stay), and the seconds it stays after Mario was last hidden and takes to open or close
@@ -136,8 +139,10 @@ struct State {
     // (yaw, as the rig's), and the rig's yaw from it while the world turns with the cart
     int coasterHold = 0;
     float cartUp[3] = {0, 1, 0};  // the cart's up (normalised): Mario's eyes are along it
+    // (coasterOn: kept from the first person's start on the coaster to its end, whatever the hand's frames)
     float cartYaw = 0.0f, coasterOff = 0.0f;
     bool coasterOn = false;
+    bool snapArmed = true;  // the left stick's turn may go again (let back since the last)
     float fpT = 0.0f;
     float fpHead[3] = {0, 0, 0};
     float fpScale = 0.01f;
@@ -183,7 +188,7 @@ void makeStageFromWorld() {
         // window's tilt is undone (the world's up is the room's)
         const float h[3] = {s.fpHead[0] - anchor[0], s.fpHead[1] - anchor[1], s.fpHead[2] - anchor[2]};
         // (2.5.1: on the coaster along the cart's up)
-        const float* up = s.coasterHold > 0 ? s.cartUp : kWorldUp;
+        const float* up = s.coasterOn ? s.cartUp : kWorldUp;
         const float* feet = s.mario ? s.mario : s.pivot;
         const float eyes[3] = {feet[0] + up[0] * kMarioEyes, feet[1] + up[1] * kMarioEyes, feet[2] + up[2] * kMarioEyes};
         for (int i = 0; i < 3; i++) {
@@ -191,7 +196,7 @@ void makeStageFromWorld() {
             from[i] = hw + (eyes[i] - hw) * e;
             to[i] = s.fpHead[i];
         }
-        k = k0 * powf(s.fpScale / k0, e);
+        k = k0 * powf(s.fpScale * (s.coasterOn ? kCoasterScale : 1.0f) / k0, e);
         axes(s.yaw, s.pitch * (1.0f - e), r, u, b);
         const float a = s.params.level * e, ca = cosf(a), sa = sinf(a);
         for (int c = 0; c < 3; c++) {
@@ -243,6 +248,23 @@ bool vrDrawnMotion(float stageFromWorld[16], float marioStage[3]) {
 bool vrAiming() { return s.aimHold > 0; }
 
 bool vrCoasterSight() { return s.on && s.params.hose && s.coasterHold > 0 && s.fpT >= 1.0f; }
+
+bool vrCoasterStick(int stickX) {
+    if (!(s.on && s.params.hose && s.coasterHold > 0 && s.coasterOn)) {
+        s.snapArmed = true;
+        return false;
+    }
+    const int a = stickX < 0 ? -stickX : stickX;
+    if (a < kSnapRearm) s.snapArmed = true;
+    else if (a > kSnapPush && s.snapArmed) {
+        // right: the world's forward goes 30 degrees to the right (the rig's yaw grows toward its right axis)
+        s.coasterOff += stickX > 0 ? kSnapTurn : -kSnapTurn;
+        if (s.coasterOff > 3.14159265f) s.coasterOff -= 6.28318531f;
+        if (s.coasterOff < -3.14159265f) s.coasterOff += 6.28318531f;
+        s.snapArmed = false;
+    }
+    return true;
+}
 
 float vrFirstPerson() { return s.fpT; }
 
@@ -311,9 +333,11 @@ void vrFrame(double dt) {
         // 2.3.2: the pitch as the yaw (back to flat when not followed); held too while the hand aims
         if (!hold) s.pitch += (camPitch - s.pitch) * blend(dt, kYawHalfLife);
     }
-    // 2.5.1: on the coaster in the first person the world turns with the cart's heading, as the game's camera does,
-    // at once (no smoothing; only its yaw: its climbs and tilts leave the horizon still), from where it was
-    if (s.coasterHold > 0 && s.fpT > 0.0f) {
+    // 2.5.1: on the coaster in the first person the world turns with the cart's heading (the cart's own frame, never
+    // Mario's turn in it: the cart stays still about the player), at once (no smoothing; only its yaw: its climbs and
+    // tilts leave the horizon still), from where it was, plus the left stick's turns (coasterOff, vrCoasterStick).
+    // Kept to the first person's end (a frame without the hand's call does not let the world go)
+    if (s.fpT > 0.0f && (s.coasterOn || s.coasterHold > 0)) {
         if (!s.coasterOn) s.coasterOff = s.yaw - s.cartYaw;
         s.coasterOn = true;
         s.yaw = s.cartYaw + s.coasterOff;
