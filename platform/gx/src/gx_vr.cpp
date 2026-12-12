@@ -79,6 +79,8 @@ const float kHideMarioAt = 0.6f; // his model left out past this share of the mo
 const float kCoasterScale = 0.75f;  // 2.5.1: the coaster's first person: the world a quarter smaller (the player bigger)
 const float kSnapTurn = 0.5235988f; // 2.5.1: the coaster's turn with the left stick (30 degrees)
 const int kSnapPush = 60, kSnapRearm = 30;  // its stick: past this it turns, under this it may again
+const int kTurnDeadZone = 15;                // 2.5.1: the smooth turn's stick: from here up to full tilt
+const float kTurnSpeed = 1.5707963f;         // its speed at full tilt (90 degrees a second), in proportion
 // 2.5: the see-through hole (VrParams::seeThrough), game units: its middle above Mario's feet, its radius there (the
 // outer 0.3 of it dithered), how far in front of that middle the cut stops (Mario, FLUDD, the ground at his feet
 // stay), and the seconds it stays after Mario was last hidden and takes to open or close
@@ -143,6 +145,7 @@ struct State {
     float cartYaw = 0.0f, coasterOff = 0.0f;
     bool coasterOn = false;
     bool snapArmed = true;  // the left stick's turn may go again (let back since the last)
+    int turnStick = 0;      // the smooth turn's stick now (0: none)
     float fpT = 0.0f;
     float fpHead[3] = {0, 0, 0};
     float fpScale = 0.01f;
@@ -250,9 +253,15 @@ bool vrAiming() { return s.aimHold > 0; }
 bool vrCoasterSight() { return s.on && s.params.hose && s.coasterHold > 0 && s.fpT >= 1.0f; }
 
 bool vrCoasterStick(int stickX) {
+    s.turnStick = 0;
     if (!(s.on && s.params.hose && s.coasterHold > 0 && s.coasterOn)) {
         s.snapArmed = true;
         return false;
+    }
+    if (!s.params.coasterSnap) {
+        s.turnStick = stickX;
+        s.snapArmed = true;
+        return true;
     }
     const int a = stickX < 0 ? -stickX : stickX;
     if (a < kSnapRearm) s.snapArmed = true;
@@ -340,6 +349,13 @@ void vrFrame(double dt) {
     if (s.fpT > 0.0f && (s.coasterOn || s.coasterHold > 0)) {
         if (!s.coasterOn) s.coasterOff = s.yaw - s.cartYaw;
         s.coasterOn = true;
+        const int a = s.turnStick < 0 ? -s.turnStick : s.turnStick;
+        if (a > kTurnDeadZone) {
+            const float t = float(std::min(a, 100) - kTurnDeadZone) / float(100 - kTurnDeadZone);
+            s.coasterOff += (s.turnStick > 0 ? t : -t) * kTurnSpeed * float(std::min(dt, 0.1));
+            if (s.coasterOff > 3.14159265f) s.coasterOff -= 6.28318531f;
+            if (s.coasterOff < -3.14159265f) s.coasterOff += 6.28318531f;
+        }
         s.yaw = s.cartYaw + s.coasterOff;
     } else {
         s.coasterOn = false;

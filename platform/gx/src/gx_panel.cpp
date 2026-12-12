@@ -48,6 +48,7 @@ const Option kShape[] = {{"sphere", "Burbuja"}, {"box", "Caja"}};
 const Option kReprojStyle[] = {{"movimiento", "Movimiento"}, {"bordes", "Bordes finos"}};
 const Option kStickCamera[] = {{"vista", "Subir y bajar"}, {"juego", "Del juego"}};
 const Option kAimMode[] = {{"manguera", "Sí (manguera)"}, {"antiguo", "No (como en la 2.4)"}};
+const Option kCoasterTurn[] = {{"suave", "Suave"}, {"saltos", "Saltos de 30°"}};
 
 const Item kGeneral[] = {
     {"MODE", "Modo", "Ventana al mundo, maqueta en la mesa o el mundo a tu alrededor", kStepper, OPTS(kMode)},
@@ -96,6 +97,7 @@ const Item kControls[] = {
     {"SMS_VR_STICK_CAMERA", "Stick derecho arriba / abajo", "Subir y bajar: tu vista, sin pasar del suelo. Del juego: gira alrededor de Mario", kStepper, OPTS(kStickCamera)},
     {"SMS_VR_AIM_MODE", "Apuntar en primera persona", "Con Y: ves desde Mario y el chorro sale con el ángulo del mando", kStepper, OPTS(kAimMode)},
     {"SMS_VR_SEE_THROUGH", "Ver a Mario tras las paredes", "Un hueco redondo en lo que lo tape", kSwitch},
+    {"SMS_VR_COASTER_TURN", "Giro en la montaña rusa", "Primera persona en Pinna Park: el stick izquierdo te gira en la vagoneta", kStepper, OPTS(kCoasterTurn)},
     {"", "A, B, X, Y", "Los del mando de GameCube: A salta, B se lanza, X cambia la boquilla", kInfo},
     {"", "Gatillos", "Izq.: L, centrar la cámara. Der.: R, el chorro, según lo aprietes", kInfo},
     {"", "Menú (mando izq.), R3, L3", "Menú: Start, la pausa. R3: Z, el mapa. L3: abre y cierra este panel", kInfo},
@@ -115,7 +117,7 @@ const Tab kTabs[] = {TAB("General", kGeneral), TAB("Ventana", kWindow), TAB("Maq
                      TAB("Inmersivo", kImmersive), TAB("Mandos", kControls)};
 #undef TAB
 const int kTabCount = (int)(sizeof(kTabs) / sizeof(kTabs[0]));
-const int kMaxItems = 10;  // 2.5: the Mandos tab's rows
+const int kMaxItems = 11;  // 2.5.1: the Mandos tab's rows
 
 const int kTexW = 900;
 const float kRight = kTexW - 640.0f;

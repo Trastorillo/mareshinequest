@@ -43,6 +43,8 @@ struct VrParams {
     float level = 0.0f;      // the turn about stage x that puts the room's up on the world's (the window's tilt)
     // 2.5: Mario seen through what stands between the eyes and him (SMS_VR_SEE_THROUGH): a round hole (vrConeMatrix)
     bool seeThrough = false;
+    // 2.5.1: the coaster's left-stick turn in 30 degree steps (SMS_VR_COASTER_TURN saltos); false: smooth
+    bool coasterSnap = false;
 };
 
 // The frame loop (gx_xr), at each present: whether the diorama is wanted,
@@ -66,8 +68,9 @@ bool vrAiming();
 float vrFirstPerson();
 // 2.5.1: Pinna Park's coaster aimed with the hand in the first person (the hose): the crosshair is shown
 bool vrCoasterSight();
-// 2.5.1: the left stick's x (-100..100) on the coaster in the first person: a 30 degree turn of the player in the cart
-// each push past the dead zone (again once let back); true: the stick is taken (the game gets none of it)
+// 2.5.1: the left stick's x (-100..100) on the coaster in the first person: the player turns in the cart, smoothly
+// (past a dead zone, up to 90 degrees a second, vrFrame) or 30 degrees each push past the dead zone (again once let
+// back, VrParams::coasterSnap); true: the stick is taken (the game gets none of it)
 bool vrCoasterStick(int stickX);
 // 2.5: the see-through cone (u_cone) for eye `eye`'s world draws, from the game view (the same id as vrDrawMatrix's):
 // its xy within +-z (z within 0..1, 1 just in front of Mario) is inside the hole, w the height above Mario's feet

@@ -95,6 +95,8 @@ struct VrSettings {
     bool hose = true;
     // 2.5: Mario seen through the walls in front of him (SMS_VR_SEE_THROUGH): a round hole around him
     bool seeThrough = true;
+    // 2.5.1: the left stick's turn in the coaster's cart (SMS_VR_COASTER_TURN): smooth (suave) or 30 degree steps
+    bool coasterSnap = false;
     // the tabletop: the world as a model on a table in the room (passthrough around it)
     bool table = false;
     float tableWidth = 1.0f, tableDepth = 1.0f;  // m, left-right and front-back
@@ -162,6 +164,7 @@ void applySetting(VrSettings& vr, const char* key, const char* v) {
     else if (!strcmp(key, "SMS_VR_STICK_CAMERA")) vr.stickLift = strcmp(v, "juego") != 0;  // vista or juego
     else if (!strcmp(key, "SMS_VR_AIM_MODE")) vr.hose = strcmp(v, "antiguo") != 0;  // manguera or antiguo
     else if (!strcmp(key, "SMS_VR_SEE_THROUGH")) vr.seeThrough = on;
+    else if (!strcmp(key, "SMS_VR_COASTER_TURN")) vr.coasterSnap = !strcmp(v, "saltos");  // suave or saltos
     else if (!strcmp(key, "SMS_VR_BUBBLE_SIZE")) vr.bubbleSize = clampf(f / 100.0f, 0.3f, 4.0f);  // cm
     else if (!strcmp(key, "SMS_VR_CPU_BOOST")) vr.cpuBoost = on;
     else if (!strcmp(key, "SMS_VR_SUPER_RES")) vr.superRes = on;
@@ -225,7 +228,7 @@ const char* const kSettingKeys[] = {"SMS_VR_SCREEN_DISTANCE", "SMS_VR_SCREEN_SIZ
                                     "SMS_VR_DIORAMA_X", "SMS_VR_DIORAMA_YAW", "SMS_VR_RES_WINDOW",
                                     "SMS_VR_RES_TABLE", "SMS_VR_RES_IMMERSIVE", "SMS_VR_HUD_WINDOW",
                                     "SMS_VR_HUD_TABLE", "SMS_VR_HUD_IMMERSIVE", "SMS_VR_STICK_CAMERA",
-                                    "SMS_VR_AIM_MODE", "SMS_VR_SEE_THROUGH"};
+                                    "SMS_VR_AIM_MODE", "SMS_VR_SEE_THROUGH", "SMS_VR_COASTER_TURN"};
 
 struct Xr {
     bool active = false;    // the session exists
@@ -546,6 +549,7 @@ std::string settingValue(const VrSettings& vr, const char* key) {
     if (!strcmp(key, "SMS_VR_STICK_CAMERA")) return vr.stickLift ? "vista" : "juego";
     if (!strcmp(key, "SMS_VR_AIM_MODE")) return vr.hose ? "manguera" : "antiguo";
     if (!strcmp(key, "SMS_VR_SEE_THROUGH")) return vr.seeThrough ? "1" : "0";
+    if (!strcmp(key, "SMS_VR_COASTER_TURN")) return vr.coasterSnap ? "saltos" : "suave";
     if (!strcmp(key, "SMS_VR_TABLE_SPAN")) return num(std::round(vr.tableSpan * 10.0f) / 10.0f);
     if (!strcmp(key, "SMS_VR_TABLE_WIDTH")) return pct(vr.tableWidth);
     if (!strcmp(key, "SMS_VR_TABLE_DEPTH")) return pct(vr.tableDepth);
@@ -1849,7 +1853,8 @@ void updateInput() {
         }
         vrSetAim(aimOk, stageDir);
     }
-    // 2.5.1: on the coaster in the first person the left stick turns the player in the cart (30 degree steps), only
+    // 2.5.1: on the coaster in the first person the left stick turns the player in the cart (smooth or 30 degree
+    // steps), only
     if (vrCoasterStick(p.stickX)) p.stickX = p.stickY = 0;
     tableStick(p);
     s_xr.pad = p;
@@ -2922,6 +2927,7 @@ bool xrBeginFrame(unsigned fbo[2], int* w, int* h) {
         // window, and the eyes see all of it
         p.hose = vr.hose;
         p.seeThrough = vr.seeThrough;
+        p.coasterSnap = vr.coasterSnap;
         p.level = mode == kModeWindow ? -vr.windowPitch * kDeg : 0.0f;
         if (s_xr.stageSpace && s_xr.viewSpace && s_xr.gameTime) {
             XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
